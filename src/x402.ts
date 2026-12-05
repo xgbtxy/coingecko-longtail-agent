@@ -23,7 +23,7 @@ export async function verifyPayment(header: string | undefined, c: X402Config): 
   if (c.devMode && header === "dev-paid") return true;
   if (!c.facilitatorUrl) return false;
   try {
-    const f = c.fetchFn ?? fetch;
+    const f = c.fetchFn ?? ((i: RequestInfo | URL, n?: RequestInit) => fetch(i, n));
     const res = await f(c.facilitatorUrl.replace(/\/$/, "") + "/verify", {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ x402Version: 1, paymentHeader: header, paymentRequirements: paymentRequirements(c).accepts[0] }),

@@ -37,7 +37,7 @@ export class CoinGeckoClient {
   private base: string;
   private headers: Record<string, string> = { accept: "application/json" };
   constructor(cfg: CGConfig = {}) {
-    this.f = cfg.fetchFn ?? fetch;
+    this.f = cfg.fetchFn ?? ((i, n) => fetch(i, n));
     const pro = cfg.plan === "pro";
     this.base = cfg.baseUrl ?? (pro ? "https://pro-api.coingecko.com/api/v3/onchain" : "https://api.coingecko.com/api/v3/onchain");
     if (cfg.apiKey) this.headers[pro ? "x-cg-pro-api-key" : "x-cg-demo-api-key"] = cfg.apiKey;

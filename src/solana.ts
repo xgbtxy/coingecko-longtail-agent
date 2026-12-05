@@ -8,7 +8,7 @@ export function isSolanaAddress(s: string): boolean { return B58.test(s); }
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export class SolanaRpc {
   private f: FetchFn;
-  constructor(private url = "https://api.mainnet-beta.solana.com", fetchFn?: FetchFn) { this.f = fetchFn ?? fetch; }
+  constructor(private url = "https://api.mainnet-beta.solana.com", fetchFn?: FetchFn) { this.f = fetchFn ?? ((i, n) => fetch(i, n)); }
   private async call(method: string, params: unknown[]): Promise<any> {
     const res = await this.f(this.url, {
       method: "POST", headers: { "content-type": "application/json" },
