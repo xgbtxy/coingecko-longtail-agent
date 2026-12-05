@@ -1,7 +1,7 @@
 import type { Pool } from "./types.js";
 
 export type FetchFn = typeof fetch;
-export interface CGConfig { apiKey?: string; plan?: "demo" | "pro"; fetchFn?: FetchFn; baseUrl?: string }
+export interface CGConfig { apiKey?: string; plan?: "demo" | "pro"; fetchFn?: FetchFn; baseUrl?: string; cacheTtlMs?: number }
 
 const num = (v: unknown): number => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const numOrNull = (v: unknown): number | null => { if (v === null || v === undefined || v === "") return null; const n = Number(v); return Number.isFinite(n) ? n : null; };
@@ -37,26 +37,37 @@ export class CoinGeckoClient {
   private base: string;
   private hasKey: boolean;
   private customBase: boolean;
+  private ttlMs: number;
+  private cache = new Map<string, { exp: number; data: any }>();
   private headers: Record<string, string> = { accept: "application/json" };
   constructor(cfg: CGConfig = {}) {
     this.f = cfg.fetchFn ?? ((i, n) => fetch(i, n));
     const pro = cfg.plan === "pro";
     this.hasKey = Boolean(cfg.apiKey);
     this.customBase = Boolean(cfg.baseUrl);
+    this.ttlMs = cfg.cacheTtlMs ?? 0;
     this.base = cfg.baseUrl ?? (pro ? "https://pro-api.coingecko.com/api/v3/onchain" : "https://api.coingecko.com/api/v3/onchain");
     if (cfg.apiKey) this.headers[pro ? "x-cg-pro-api-key" : "x-cg-demo-api-key"] = cfg.apiKey;
   }
   private async get(path: string): Promise<any> {
+    if (this.ttlMs > 0) {
+      const hit = this.cache.get(path);
+      if (hit && hit.exp > Date.now()) return hit.data;
+    }
+    const save = (data: any) => {
+      if (this.ttlMs > 0) this.cache.set(path, { exp: Date.now() + this.ttlMs, data });
+      return data;
+    };
     const res = await this.f(this.base + path, { headers: this.headers });
     if ((res.status === 401 || res.status === 403) && !this.hasKey && !this.customBase) {
       const fb = await this.f("https://api.geckoterminal.com/api/v2" + path, {
         headers: { accept: "application/json" },
       });
-      if (fb.ok) return fb.json();
+      if (fb.ok) return save(await fb.json());
       throw new Error(`CoinGecko HTTP ${res.status} (fallback HTTP ${fb.status}) for ${path.split("?")[0]}`);
     }
     if (!res.ok) throw new Error(`CoinGecko HTTP ${res.status} for ${path.split("?")[0]}`);
-    return res.json();
+    return save(await res.json());
   }
   private pools(json: any): Pool[] {
     return ((json?.data ?? []) as any[]).map(parsePool).filter((p): p is Pool => p !== null);

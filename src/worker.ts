@@ -28,6 +28,7 @@ export default {
       cg: new CoinGeckoClient({
         apiKey: env.COINGECKO_API_KEY || undefined,
         plan: env.COINGECKO_PLAN === "pro" ? "pro" : "demo",
+        cacheTtlMs: 60_000,
       }),
       rpc: new SolanaRpc(env.SOLANA_RPC_URL || undefined),
       jupiter: new JupiterClient({ baseUrl: env.JUPITER_QUOTE_URL || undefined }),
