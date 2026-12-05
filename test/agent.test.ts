@@ -273,5 +273,17 @@ describe("agent terminal UI", () => {
     const body = (await demoScan.json()) as { attribution: string; count: number };
     expect(body.attribution).toBe("Data by CoinGecko API");
     expect(body.count).toBeGreaterThan(0);
+
+    const rateLimited = new Sentinel({
+      cg: new CoinGeckoClient({ fetchFn: (async () => new Response("limit", { status: 429 })) as typeof fetch }),
+      rpc: new SolanaRpc(undefined, fixtureFetch),
+    });
+    const fbScan = await handleWeb(new Request("https://w.test/scan?limit=2"), {
+      sentinel: rateLimited, demoSentinel: mkJ(), x402: { payTo: "", priceUsdc: 0.02 },
+    });
+    expect(fbScan.status).toBe(200);
+    const fbBody = (await fbScan.json()) as { fallbackNotice?: string; count: number };
+    expect(fbBody.count).toBeGreaterThan(0);
+    expect(fbBody.fallbackNotice).toContain("429");
   });
 });

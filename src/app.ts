@@ -21,6 +21,22 @@ const CORS: Record<string, string> = {
   "Access-Control-Expose-Headers": "PAYMENT-REQUIRED, PAYMENT-RESPONSE",
 };
 
+async function withRateLimitFallback<T>(
+  live: () => Promise<T>,
+  demo?: () => Promise<T>,
+): Promise<T & { fallbackNotice?: string }> {
+  try {
+    return (await live()) as T & { fallbackNotice?: string };
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    if (demo && /HTTP (401|403|429)/.test(msg)) {
+      const out = (await demo()) as T & { fallbackNotice?: string };
+      return { ...out, fallbackNotice: `Upstream keyless rate-limit (${msg}); showing deterministic fixture sample` };
+    }
+    throw e;
+  }
+}
+
 function freeView(d: Awaited<ReturnType<Sentinel["analyze"]>>) {
   return {
     attribution: ATTRIBUTION, mode: "free", mint: d.mint, name: d.pool?.name ?? null,
@@ -89,10 +105,18 @@ export async function handleWeb(req: Request, o: ServerOpts): Promise<Response> 
     if (req.method === "GET" && u.pathname === "/analyze") {
       const q = u.searchParams.get("q");
       if (!q) return json(400, { error: "q required" });
-      return json(200, freeView(await sentinel.analyze(q, "free")));
+      const d = await withRateLimitFallback(
+        () => sentinel.analyze(q, "free"),
+        o.demoSentinel ? () => o.demoSentinel!.analyze(q, "free") : undefined,
+      );
+      return json(200, { ...freeView(d), ...(d.fallbackNotice ? { fallbackNotice: d.fallbackNotice } : {}) });
     }
     if (req.method === "GET" && u.pathname === "/scan") {
-      return json(200, await sentinel.scan(Number(u.searchParams.get("limit") ?? 10)));
+      const lim = Number(u.searchParams.get("limit") ?? 10);
+      return json(200, await withRateLimitFallback(
+        () => sentinel.scan(lim),
+        o.demoSentinel ? () => o.demoSentinel!.scan(lim) : undefined,
+      ));
     }
     if (req.method === "GET" && u.pathname === "/premium/analyze") {
       const q = u.searchParams.get("q");
