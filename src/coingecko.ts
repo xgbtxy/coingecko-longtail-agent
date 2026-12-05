@@ -47,6 +47,7 @@ export class CoinGeckoClient {
     this.customBase = Boolean(cfg.baseUrl);
     this.ttlMs = cfg.cacheTtlMs ?? 0;
     this.base = cfg.baseUrl ?? (pro ? "https://pro-api.coingecko.com/api/v3/onchain" : "https://api.coingecko.com/api/v3/onchain");
+    if (!cfg.baseUrl) this.headers["user-agent"] = "coingecko-longtail-agent/0.1";
     if (cfg.apiKey) this.headers[pro ? "x-cg-pro-api-key" : "x-cg-demo-api-key"] = cfg.apiKey;
   }
   private async get(path: string): Promise<any> {
@@ -59,7 +60,7 @@ export class CoinGeckoClient {
       return data;
     };
     const res = await this.f(this.base + path, { headers: this.headers });
-    if ((res.status === 401 || res.status === 403) && !this.hasKey && !this.customBase) {
+    if ((res.status === 401 || res.status === 403 || res.status === 429) && !this.hasKey && !this.customBase) {
       const fb = await this.f("https://api.geckoterminal.com/api/v2" + path, {
         headers: { accept: "application/json" },
       });

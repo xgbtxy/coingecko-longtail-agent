@@ -89,6 +89,26 @@ export async function handleWeb(req: Request, o: ServerOpts): Promise<Response> 
     if (req.method === "GET" && u.pathname === "/") {
       return new Response(PAGE, { status: 200, headers: { "content-type": "text/html; charset=utf-8", ...CORS } });
     }
+    if (req.method === "GET" && u.pathname === "/favicon.ico") {
+      const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="6" fill="#0b0f14"/><path d="M8 22l5-6 4 3 7-9" fill="none" stroke="#3ddc97" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+      return new Response(svg, { status: 200, headers: { "content-type": "image/svg+xml", "cache-control": "public, max-age=86400", ...CORS } });
+    }
+    if (req.method === "GET" && u.pathname === "/openapi.json") {
+      const q = (name: string, d: string) => ({ name, in: "query", required: false, description: d, schema: { type: "string" } });
+      const ok = { "200": { description: "OK" } };
+      return json(200, {
+        openapi: "3.1.0",
+        info: { title: "CoinGecko Long-Tail Sentinel", version: "0.1.0", description: ATTRIBUTION },
+        servers: [{ url: u.origin }],
+        paths: {
+          "/scan": { get: { summary: "Scan new/trending Solana pools and score risk", parameters: [q("limit", "max results"), q("demo", "1 = offline fixtures")], responses: ok } },
+          "/analyze": { get: { summary: "Analyze a Solana token mint", parameters: [{ ...q("mint", "Solana token mint"), required: true }, q("demo", "1 = offline fixtures")], responses: ok } },
+          "/premium/analyze": { get: { summary: "Premium analysis, paid via x402 (USDC on Solana)", parameters: [{ ...q("mint", "Solana token mint"), required: true }], responses: { ...ok, "402": { description: "Payment required" } } } },
+          "/mcp": { post: { summary: "MCP JSON-RPC endpoint (tools/list, tools/call)", requestBody: { content: { "application/json": { schema: { type: "object" } } } }, responses: ok } },
+        },
+        "x-attribution": ATTRIBUTION,
+      });
+    }
     if (u.pathname === "/health") return json(200, { ok: true, attribution: ATTRIBUTION });
     if (u.pathname === "/.well-known/x402") {
       return json(200, {

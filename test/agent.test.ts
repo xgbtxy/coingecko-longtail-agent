@@ -287,3 +287,42 @@ describe("agent terminal UI", () => {
     expect(fbBody.fallbackNotice).toContain("429");
   });
 });
+
+import { getSentinels } from "../src/worker.js";
+
+describe("polish: 429 fallback, favicon, openapi, worker cache", () => {
+  const o: any = { sentinel: undefined, x402: { payTo: "", priceUsdc: 0.02 } };
+  it("falls back to GeckoTerminal on 429", async () => {
+    const urls: string[] = [];
+    const f = (async (u: any) => {
+      urls.push(String(u));
+      if (String(u).includes("api.coingecko.com")) return new Response("{}", { status: 429 });
+      return new Response(JSON.stringify({ data: [] }), { status: 200 });
+    }) as typeof fetch;
+    const pools = await new CoinGeckoClient({ fetchFn: f }).trendingPools();
+    expect(pools).toEqual([]);
+    expect(urls[1]).toContain("api.geckoterminal.com/api/v2");
+  });
+  it("serves /favicon.ico", async () => {
+    const r = await handleWeb(new Request("https://w.test/favicon.ico"), o);
+    expect(r.status).toBe(200);
+    expect(r.headers.get("cache-control")).toContain("86400");
+    expect(r.headers.get("content-type")).toContain("svg");
+  });
+  it("serves /openapi.json", async () => {
+    const r = await handleWeb(new Request("https://w.test/openapi.json"), o);
+    expect(r.status).toBe(200);
+    const j: any = await r.json();
+    expect(j.openapi).toBe("3.1.0");
+    for (const p of ["/scan", "/analyze", "/premium/analyze", "/mcp"]) expect(j.paths[p]).toBeTruthy();
+    expect(JSON.stringify(j)).toContain("CoinGecko");
+  });
+  it("worker reuses sentinels at module level", () => {
+    const a = getSentinels({ COINGECKO_PLAN: "demo" });
+    const b = getSentinels({ COINGECKO_PLAN: "demo" });
+    const c = getSentinels({ COINGECKO_PLAN: "pro" });
+    expect(a.liveSentinel).toBe(b.liveSentinel);
+    expect(a.demoSentinel).toBe(b.demoSentinel);
+    expect(c.liveSentinel).not.toBe(a.liveSentinel);
+  });
+});
