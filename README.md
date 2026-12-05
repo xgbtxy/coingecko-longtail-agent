@@ -7,6 +7,17 @@
 
 An autonomous agent that discovers emerging Solana pools via **CoinGecko Onchain (GeckoTerminal) API**, scores them with a deterministic risk + wash-trade anomaly model, cross-checks the SPL mint on **Solana JSON-RPC** (mint/freeze authority, holder concentration), and produces a JSON + Markdown due-diligence dossier. Exposed as **CLI**, **HTTP API** and **MCP server** (`/mcp`), with a **Solana USDC x402 paywall** on the premium dossier.
 
+## How Coingecko API is used
+- **Discovery & Market Telemetry (`src/coingecko.ts`)**: Queries CoinGecko Onchain endpoints (`/networks/solana/new_pools`, `/networks/solana/trending_pools`, `/networks/solana/tokens/{mint}/pools`, and `/search/pools?network=solana`) to retrieve real-time token price, FDV, market cap, liquidity depth (`reserve_in_usd`), 24h volume, buyer/seller counts, and 1h/24h price deltas.
+- **Plan & Key Support**: Supports both Demo (`x-cg-demo-api-key`) and Pro (`x-cg-pro-api-key`) plans via `COINGECKO_API_KEY` + `COINGECKO_PLAN` env vars, with graceful keyless fallback and deterministic offline fixtures (`--offline` / `?demo=1`) for zero-key testing.
+- **Attribution**: Every UI header/footer, Markdown dossier, JSON API response, and MCP tool output prominently displays **`Data by CoinGecko API`**.
+
+## How Solana is used
+- **SPL Mint & Holder Inspection (`src/solana.ts`)**: Calls Solana JSON-RPC (`getAccountInfo` with `jsonParsed` + `getTokenLargestAccounts`) to verify token existence, decimals, supply, active `mintAuthority` / `freezeAuthority` rug risks, and top-1 / top-10 holder concentration.
+- **Jupiter Exit-Liquidity Simulation (`src/jupiter.ts`)**: Queries read-only Jupiter swap quotes against Solana USDC (`EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v`) for `$500` and `$2,500` simulated exits to flag paper liquidity vs. real exit slippage (`EXIT_SLIPPAGE` / `NO_EXIT_ROUTE`).
+- **Verifiable Solana Memo v2 Attestation (`src/memo.ts`)**: Hashes each audit decision (SHA-256) into an **unsigned Solana Memo Program v2** (`MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr`) instruction payload so any wallet can anchor the audit trail on-chain without the agent holding private keys.
+- **Solana USDC x402 Paywall (`src/x402.ts`)**: Gates `/premium/analyze` behind an HTTP `402` challenge accepting native Solana USDC (`network: "solana"`).
+
 ## Hackathon track mapping
 | Requirement | Where |
 |---|---|
@@ -58,3 +69,5 @@ No keys in repo. `.env` is git-ignored; only a **public** receiving address is c
 
 ## Live smoke test
 `LIVE=1 npx vitest run test/live.smoke.test.ts`
+
+*Built Dec 2026 for the Superteam x CoinGecko Long Tail Hackathon (AI Agents track).*

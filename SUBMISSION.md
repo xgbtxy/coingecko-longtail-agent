@@ -1,6 +1,7 @@
 # Submission: Solana Long-Tail Alpha & Risk Sentinel
 
-**Track:** AI Agents - Superteam x CoinGecko Long Tail Hackathon
+**Track:** [AI Agents - Superteam x CoinGecko Long Tail Hackathon](https://superteam.fun/earn/listing/long-tail-ai-agents-with-coingecko-data)
+**Built:** December 2026 (new project built cleanly from Dec 1–15 window)
 **Attribution:** Data by CoinGecko API
 
 ## One-liner
