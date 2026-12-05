@@ -50,9 +50,10 @@ export class CoinGeckoClient {
     const res = await this.f(this.base + path, { headers: this.headers });
     if ((res.status === 401 || res.status === 403) && !this.hasKey && !this.customBase) {
       const fb = await this.f("https://api.geckoterminal.com/api/v2" + path, {
-        headers: { accept: "application/json;version=20230302", "user-agent": "coingecko-longtail-agent/0.1.0" },
+        headers: { accept: "application/json" },
       });
       if (fb.ok) return fb.json();
+      throw new Error(`CoinGecko HTTP ${res.status} (fallback HTTP ${fb.status}) for ${path.split("?")[0]}`);
     }
     if (!res.ok) throw new Error(`CoinGecko HTTP ${res.status} for ${path.split("?")[0]}`);
     return res.json();
