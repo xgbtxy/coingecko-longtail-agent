@@ -1,0 +1,57 @@
+# Solana Long-Tail Alpha & Risk Sentinel
+
+> **Data by CoinGecko API** - Superteam x CoinGecko "Long Tail" Hackathon, **AI Agents track**.
+
+An autonomous agent that discovers emerging Solana pools via **CoinGecko Onchain (GeckoTerminal) API**, scores them with a deterministic risk + wash-trade anomaly model, cross-checks the SPL mint on **Solana JSON-RPC** (mint/freeze authority, holder concentration), and produces a JSON + Markdown due-diligence dossier. Exposed as **CLI**, **HTTP API** and **MCP server** (`/mcp`), with a **Solana USDC x402 paywall** on the premium dossier.
+
+## Hackathon track mapping
+| Requirement | Where |
+|---|---|
+| Solana-native | SPL mint validation + authority/holder checks (`src/solana.ts`), `solana` network pools, USDC-on-Solana x402 (`src/x402.ts`) |
+| CoinGecko API | Onchain endpoints: `new_pools`, `trending_pools`, `tokens/{mint}/pools`, `search/pools` (`src/coingecko.ts`); demo/pro key via `COINGECKO_API_KEY` |
+| AI agent | Autonomous discover -> score -> verify -> report pipeline (`src/agent.ts`), MCP tools for other agents |
+| Attribution | `"Data by CoinGecko API"` in every JSON, Markdown, CLI and MCP output |
+
+## Architecture
+```mermaid
+flowchart LR
+  CG[CoinGecko Onchain API] --> D[Discover: new/trending/search pools]
+  D --> R[Risk + Anomaly scoring]
+  RPC[Solana JSON-RPC] --> V[SPL mint verify: authorities, top holders]
+  V --> R
+  R --> DOS[Dossier JSON + Markdown]
+  DOS --> CLI[CLI]
+  DOS --> HTTP["HTTP /analyze (free)"]
+  DOS --> PAY["/premium/analyze (x402 Solana USDC)"]
+  DOS --> MCP["MCP /mcp"]
+```
+
+## Scoring (deterministic, pure function in `src/risk.ts`)
+Liquidity depth, liquidity/FDV, volume/liquidity turnover (wash), trades-per-unique-trader (bots), buy/sell imbalance, parabolic moves, pool age, mint & freeze authority, top-1/top-10 holder share. Output: `score` 0-100, `level` LOW/MEDIUM/HIGH/CRITICAL, `anomalyScore`, and itemized `flags`.
+
+## Setup
+```bash
+npm install
+cp .env.example .env     # optional: COINGECKO_API_KEY, SOLANA_RPC_URL, X402_*
+npm test && npm run typecheck
+npm run demo             # offline deterministic dossier
+```
+Offline fixture mode (`--offline`) uses built-in mocks for CoinGecko + Solana RPC; fixture mints are printed by running `npx tsx src/cli.ts`.
+
+## CLI
+```bash
+npx tsx src/cli.ts analyze <mint|query> [--premium] [--json] [--offline]
+npx tsx src/cli.ts scan [limit] [--json]
+npx tsx src/cli.ts serve [--offline]        # HTTP + MCP on $PORT (8787)
+```
+## HTTP
+- `GET /analyze?q=<mint|query>` - free summary
+- `GET /scan?limit=10`
+- `GET /premium/analyze?q=<mint>` - returns **402** with Solana USDC requirements (`accepts[0].network = "solana"`); pass `X-PAYMENT` verified through `X402_FACILITATOR_URL`. `X402_DEV_MODE=1` accepts `dev-paid` for local demos only.
+- `POST /mcp` - JSON-RPC: `initialize`, `tools/list`, `tools/call` (`analyze_token`, `scan_longtail`)
+
+## Security
+No keys in repo. `.env` is git-ignored; only a **public** receiving address is configured (`X402_PAY_TO`). Heuristics only - not financial advice.
+
+## Live smoke test
+`LIVE=1 npx vitest run test/live.smoke.test.ts`

@@ -1,0 +1,42 @@
+import { CoinGeckoClient } from "./coingecko.js";
+import { SolanaRpc } from "./solana.js";
+import { Sentinel } from "./agent.js";
+import { fixtureFetch, FIXTURE_MINTS, JUPITER_FIXTURE_TABLE } from "./fixtures.js";
+import { JupiterClient, jupiterFixtureFetch } from "./jupiter.js";
+import { createApp } from "./server.js";
+
+function build(offline: boolean) {
+  const f = offline ? fixtureFetch : undefined;
+  const e = process.env;
+  return new Sentinel({
+    cg: new CoinGeckoClient({ apiKey: e.COINGECKO_API_KEY || undefined, plan: e.COINGECKO_PLAN === "pro" ? "pro" : "demo", fetchFn: f }),
+    rpc: new SolanaRpc(e.SOLANA_RPC_URL || undefined, f),
+    jupiter: new JupiterClient({ baseUrl: e.JUPITER_QUOTE_URL || undefined, fetchFn: offline ? jupiterFixtureFetch(JUPITER_FIXTURE_TABLE) : undefined }),
+  });
+}
+
+async function main() {
+  const args = process.argv.slice(2);
+  const offline = args.includes("--offline") || process.env.OFFLINE === "1";
+  const json = args.includes("--json");
+  const rest = args.filter((a) => !a.startsWith("--"));
+  const [cmd, target] = rest;
+  const s = build(offline);
+  if (cmd === "analyze" && target) {
+    const d = await s.analyze(target, args.includes("--premium") ? "premium" : "free");
+    console.log(json ? JSON.stringify(d, null, 2) : d.markdown);
+  } else if (cmd === "scan") {
+    const r = await s.scan(Number(target ?? 10));
+    if (json) console.log(JSON.stringify(r, null, 2));
+    else { console.log(`Solana long-tail scan - ${r.attribution}`); for (const x of r.results) console.log(`${x.name.padEnd(14)} risk ${String(x.riskScore).padStart(3)} ${x.level.padEnd(8)} opp ${String(x.opportunity).padStart(3)}  ${x.mint}`); }
+  } else if (cmd === "serve") {
+    const e = process.env;
+    const app = createApp({ sentinel: s, x402: { payTo: e.X402_PAY_TO ?? "", priceUsdc: Number(e.X402_PRICE_USDC ?? 0.02), facilitatorUrl: e.X402_FACILITATOR_URL || undefined, devMode: e.X402_DEV_MODE === "1" } });
+    const port = Number(e.PORT ?? 8787);
+    app.listen(port, () => console.log(`listening on :${port} (${offline ? "offline fixtures" : "live"}) - Data by CoinGecko API`));
+  } else {
+    console.log(`usage: cli <analyze <mint|query> [--premium] | scan [n] | serve> [--offline] [--json]\noffline fixture mints:\n  ${Object.entries(FIXTURE_MINTS).map(([k, v]) => `${k}: ${v}`).join("\n  ")}`);
+    process.exitCode = 1;
+  }
+}
+main().catch((e) => { console.error(e instanceof Error ? e.message : e); process.exit(1); });
