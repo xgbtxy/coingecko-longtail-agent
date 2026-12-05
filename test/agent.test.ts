@@ -36,6 +36,17 @@ describe("coingecko client", () => {
     const bad = (async () => new Response("no", { status: 429 })) as typeof fetch;
     await expect(new CoinGeckoClient({ fetchFn: bad }).newPools()).rejects.toThrow(/429/);
   });
+  it("falls back to public GeckoTerminal v2 when keyless onchain returns 403", async () => {
+    const seen: string[] = [];
+    const fn = (async (u: unknown) => {
+      seen.push(String(u));
+      if (String(u).includes("api.coingecko.com")) return new Response("forbidden", { status: 403 });
+      return new Response(JSON.stringify({ data: [] }), { status: 200 });
+    }) as typeof fetch;
+    await expect(new CoinGeckoClient({ fetchFn: fn }).trendingPools()).resolves.toEqual([]);
+    expect(seen).toHaveLength(2);
+    expect(seen[1]).toContain("api.geckoterminal.com/api/v2/networks/solana/trending_pools");
+  });
   it("parsePool tolerates missing fields", () => {
     expect(parsePool({})).toBeNull();
     const p = parsePool({ attributes: { name: "A / B" }, relationships: { base_token: { data: { id: "solana_Mint" } } } });

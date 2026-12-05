@@ -35,15 +35,25 @@ export function parsePool(item: any): Pool | null {
 export class CoinGeckoClient {
   private f: FetchFn;
   private base: string;
+  private hasKey: boolean;
+  private customBase: boolean;
   private headers: Record<string, string> = { accept: "application/json" };
   constructor(cfg: CGConfig = {}) {
     this.f = cfg.fetchFn ?? ((i, n) => fetch(i, n));
     const pro = cfg.plan === "pro";
+    this.hasKey = Boolean(cfg.apiKey);
+    this.customBase = Boolean(cfg.baseUrl);
     this.base = cfg.baseUrl ?? (pro ? "https://pro-api.coingecko.com/api/v3/onchain" : "https://api.coingecko.com/api/v3/onchain");
     if (cfg.apiKey) this.headers[pro ? "x-cg-pro-api-key" : "x-cg-demo-api-key"] = cfg.apiKey;
   }
   private async get(path: string): Promise<any> {
     const res = await this.f(this.base + path, { headers: this.headers });
+    if ((res.status === 401 || res.status === 403) && !this.hasKey && !this.customBase) {
+      const fb = await this.f("https://api.geckoterminal.com/api/v2" + path, {
+        headers: { accept: "application/json;version=20230302", "user-agent": "coingecko-longtail-agent/0.1.0" },
+      });
+      if (fb.ok) return fb.json();
+    }
     if (!res.ok) throw new Error(`CoinGecko HTTP ${res.status} for ${path.split("?")[0]}`);
     return res.json();
   }
