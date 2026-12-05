@@ -1,0 +1,46 @@
+import { CoinGeckoClient } from "./coingecko.js";
+import { SolanaRpc } from "./solana.js";
+import { JupiterClient, jupiterFixtureFetch } from "./jupiter.js";
+import { Sentinel } from "./agent.js";
+import { fixtureFetch, JUPITER_FIXTURE_TABLE } from "./fixtures.js";
+import { handleWeb } from "./app.js";
+
+export interface WorkerEnv {
+  COINGECKO_API_KEY?: string;
+  COINGECKO_PLAN?: string;
+  SOLANA_RPC_URL?: string;
+  JUPITER_QUOTE_URL?: string;
+  X402_PAY_TO?: string;
+  X402_PRICE_USDC?: string;
+  X402_FACILITATOR_URL?: string;
+  X402_DEV_MODE?: string;
+  OFFLINE?: string;
+}
+
+export default {
+  fetch(request: Request, env: WorkerEnv) {
+    const demoSentinel = new Sentinel({
+      cg: new CoinGeckoClient({ fetchFn: fixtureFetch }),
+      rpc: new SolanaRpc(undefined, fixtureFetch),
+      jupiter: new JupiterClient({ fetchFn: jupiterFixtureFetch(JUPITER_FIXTURE_TABLE) }),
+    });
+    const liveSentinel = env.OFFLINE === "1" ? demoSentinel : new Sentinel({
+      cg: new CoinGeckoClient({
+        apiKey: env.COINGECKO_API_KEY || undefined,
+        plan: env.COINGECKO_PLAN === "pro" ? "pro" : "demo",
+      }),
+      rpc: new SolanaRpc(env.SOLANA_RPC_URL || undefined),
+      jupiter: new JupiterClient({ baseUrl: env.JUPITER_QUOTE_URL || undefined }),
+    });
+    return handleWeb(request, {
+      sentinel: liveSentinel,
+      demoSentinel,
+      x402: {
+        payTo: env.X402_PAY_TO ?? "",
+        priceUsdc: Number(env.X402_PRICE_USDC ?? 0.02),
+        facilitatorUrl: env.X402_FACILITATOR_URL || undefined,
+        devMode: env.X402_DEV_MODE === "1",
+      },
+    });
+  },
+};

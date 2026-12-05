@@ -2,6 +2,9 @@
 
 > **Data by CoinGecko API** - Superteam x CoinGecko "Long Tail" Hackathon, **AI Agents track**.
 
+- **Live Demo & Agent Terminal UI**: https://coingecko-longtail-agent.yan8925298.workers.dev (supports both live Solana queries and `?demo=1` fixture mode)
+- **x402 Discovery**: https://coingecko-longtail-agent.yan8925298.workers.dev/.well-known/x402
+
 An autonomous agent that discovers emerging Solana pools via **CoinGecko Onchain (GeckoTerminal) API**, scores them with a deterministic risk + wash-trade anomaly model, cross-checks the SPL mint on **Solana JSON-RPC** (mint/freeze authority, holder concentration), and produces a JSON + Markdown due-diligence dossier. Exposed as **CLI**, **HTTP API** and **MCP server** (`/mcp`), with a **Solana USDC x402 paywall** on the premium dossier.
 
 ## Hackathon track mapping

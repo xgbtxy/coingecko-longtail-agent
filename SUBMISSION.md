@@ -35,6 +35,7 @@ Live mode: set `COINGECKO_API_KEY` (and optionally `SOLANA_RPC_URL`), drop `--of
 - Heuristic analysis, not financial advice.
 
 ## Links
+- Live Demo (Agent Terminal UI + `/scan` + `/mcp` + `/.well-known/x402`): https://coingecko-longtail-agent.yan8925298.workers.dev
 - Repo: https://github.com/xgbtxy/coingecko-longtail-agent
 - Demo video: _<add link>_ (script in `DEMO_SCRIPT.md`)
 - License: MIT

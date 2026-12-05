@@ -6,6 +6,7 @@ import { Sentinel } from "../src/agent.js";
 import { scoreRisk } from "../src/risk.js";
 import { fixtureFetch, FIXTURE_MINTS } from "../src/fixtures.js";
 import { createApp } from "../src/server.js";
+import { handleWeb } from "../src/app.js";
 import { paymentRequirements, verifyPayment } from "../src/x402.js";
 import { ATTRIBUTION, SOLANA_USDC_MINT } from "../src/types.js";
 
@@ -244,5 +245,22 @@ describe("agent terminal UI", () => {
       expect(html).toContain("<footer>Data by CoinGecko API");
       expect(html).not.toMatch(/https?:\/\/(?!127)/);
     } finally { app.close(); }
+  });
+  it("handleWeb serves /.well-known/x402 and supports ?demo=1 fallback", async () => {
+    const r = await handleWeb(new Request("https://w.test/.well-known/x402"), {
+      sentinel: mk(), demoSentinel: mkJ(), x402: { payTo: "BZzBzvG71psSKW9GHovEQvdhoF6hRNVJe6yWEyjYP1k3", priceUsdc: 0.02 },
+    });
+    expect(r.status).toBe(200);
+    const meta = (await r.json()) as { network: string; payTo: string };
+    expect(meta.network).toBe("solana");
+    expect(meta.payTo).toBe("BZzBzvG71psSKW9GHovEQvdhoF6hRNVJe6yWEyjYP1k3");
+
+    const demoScan = await handleWeb(new Request("https://w.test/scan?limit=2&demo=1"), {
+      sentinel: mk(), demoSentinel: mkJ(), x402: { payTo: "", priceUsdc: 0.02 },
+    });
+    expect(demoScan.status).toBe(200);
+    const body = (await demoScan.json()) as { attribution: string; count: number };
+    expect(body.attribution).toBe("Data by CoinGecko API");
+    expect(body.count).toBeGreaterThan(0);
   });
 });
