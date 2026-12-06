@@ -1,44 +1,43 @@
-# Submission: Solana Long-Tail Alpha & Risk Sentinel
+# Submission: Solana Long-Tail Alpha & Risk Sentinel (`v0.3.0`)
 
 **Track:** [AI Agents - Superteam x CoinGecko Long Tail Hackathon](https://superteam.fun/earn/listing/long-tail-ai-agents-with-coingecko-data)
-**Built:** December 2026 (new project built cleanly from Dec 1–15 window)
+**Built:** December 2026 (new project built cleanly within the Dec 1–15 hackathon window)
 **Attribution:** Data by CoinGecko API
 
-## One-liner
-An AI due-diligence agent that tells you whether a long-tail Solana token is actually *exitable*, not just whether its pool looks liquid on paper, and produces a verifiable, wallet-anchorable audit trail.
+## One-Liner
+An autonomous, non-custodial Solana due-diligence agent that exposes **paper-liquidity traps** via a **3-tier Jupiter USDC exit curve (`$500 / $2,500 / $10,000`)**, ranks tokens side-by-side, anchors decisions with **unsigned Solana Memo v2 attestations**, and monetizes via **Solana USDC x402 v2** & **MCP**.
 
-## Problem
-Long-tail tokens routinely show impressive "liquidity" and volume that collapse the moment you try to sell: wash trading, single-sided pools, mintable supply, concentrated holders. Traders need a fast, honest second opinion.
+## The Long-Tail Problem
+Thousands of long-tail Solana tokens display healthy "paper liquidity" and millions in 24h volume that evaporate the instant a trader or AI agent tries to sell: wash-traded volume, thin single-sided bins, active mint/freeze authorities, and insider-concentrated supply. Looking at TVL or 24h volume alone gets humans and trading agents rugged.
 
-## What it does
-1. **Discovery** - `GET /scan` ranks new and trending Solana pools from CoinGecko Onchain by risk-adjusted opportunity.
-2. **Risk scoring** - Combines CoinGecko Onchain pool data (liquidity, FDV, volume, buys/sells, unique traders, age) with Solana RPC facts (mint/freeze authority, top-holder concentration) into a 0-100 score, anomaly score, and flagged reasons.
-3. **Real exit liquidity** - `src/jupiter.ts` queries the read-only Jupiter quote API to simulate $500 and $2,500 sells into USDC. If slippage exceeds 15% or no route exists, the agent raises `EXIT_SLIPPAGE` / `NO_EXIT_ROUTE`, separating paper liquidity from real exit liquidity. Network failures degrade gracefully and never break analysis.
-4. **Verifiable reasoning** - `src/memo.ts` hashes a canonical decision record (SHA-256) and emits an **unsigned Solana Memo v2 instruction** (`MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr`). Any user wallet can anchor the audit on-chain; the agent never holds a private key.
-5. **Monetization (x402)** - `/premium/analyze` returns an HTTP 402 challenge for Solana USDC; paid calls get the full dossier (other pools, exit simulation, analyst notes, attestation).
-6. **Interfaces** - CLI, REST, minimal MCP endpoint (`POST /mcp`), and a zero-dependency dark-mode **Agent Terminal** at `GET /`.
+## What Sentinel `v0.3.0` Delivers
+1. **CoinGecko Onchain Discovery (`GET /scan`)** — Pulls `new_pools`, `trending_pools`, `tokens/{mint}/pools`, and `search/pools` on Solana to surface emerging long-tail opportunities ranked by risk-adjusted score.
+2. **Deterministic Structural + Wash-Trade Scoring (`src/risk.ts`)** — Fuses CoinGecko market telemetry (liquidity/FDV ratio, volume/liquidity turnover, trades-per-unique-trader, buy/sell skew, pool age) with Solana JSON-RPC mint inspection (`mintAuthority`, `freezeAuthority`, top-1 / top-10 holder concentration).
+3. **3-Tier Real Exit-Liquidity Curve (`src/jupiter.ts`)** — Simulates `$500`, `$2,500`, and `$10,000` sells into USDC via the read-only Jupiter quote API, computing `maxSafeExitUsd` (largest tier with `<= 15%` slippage) and `paperVsRealRatio` (e.g., catching a `$60,000` paper pool backed by only `$8,000` real depth = `7.5x` paper illusion).
+4. **Multi-Pool Horizontal Comparison Matrix (`GET /compare` & MCP `compare_longtail_tokens`)** — Compares 2–5 tokens side-by-side by composite safety and executable USDC depth, outputting `recommendedPick` (with an automatic `NO SAFE PICK` guard when all candidates are dangerous) and `highestRiskWarning`.
+5. **Zero-Key Verifiable Reasoning (`src/memo.ts`)** — Hashes every canonical audit decision (SHA-256) into an **unsigned Solana Memo v2 instruction** (`MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr`, `keys: []`). Any user or agent wallet can anchor the audit trail on-chain while Sentinel holds **zero private keys**.
+6. **Agentic Monetization & Ecosystem Distribution** —
+   - **x402 v2 Solana USDC Paywall (`/premium/analyze`)**: Verified on **x402scan** (`0 errors / 0 warnings`), settling native SPL USDC per call without accounts or API keys.
+   - **Streamable HTTP MCP (`/mcp`) + `/llms.txt`**: Published on the **Official MCP Registry** (`io.github.xgbtxy/coingecko-longtail-agent` `v0.3.0`) with 3 tools (`scan_longtail`, `analyze_token`, `compare_longtail_tokens`).
+   - **Zero-CDN Interactive Agent Terminal (`GET /`)**: Dark-mode terminal with one-click judge demos, pure inline **SVG Paper Liquidity vs. Real Exit Slippage bar chart**, multi-select pool comparison, and copyable Memo v2 & Claude/Cursor MCP snippets.
 
-## CoinGecko API usage
-CoinGecko Onchain (GeckoTerminal) endpoints: `new_pools`, `trending_pools`, `tokens/{mint}/pools`, `search/pools` for the Solana network. Demo and Pro keys are supported (`COINGECKO_API_KEY`, `COINGECKO_PLAN`). "Data by CoinGecko API" appears in the UI header and footer, every report, and every API response.
+## CoinGecko API Usage & Attribution
+Uses CoinGecko Onchain (`new_pools`, `trending_pools`, `tokens/{mint}/pools`, `search/pools` on `solana`) with Demo & Pro key support (`COINGECKO_API_KEY`, `COINGECKO_PLAN`), scan-to-analyze pool caching, and deterministic offline fixtures (`?demo=1` / `--offline`). **`Data by CoinGecko API`** is prominently displayed in the UI header/footer, visual cards, Markdown reports, `/llms.txt`, OpenAPI spec, and every JSON/MCP response.
 
-## Run it
-```
+## Quick Verification
+```bash
 npm install
-npm test                 # unit + integration tests, fully offline
-npm run demo             # offline CRITICAL dossier incl. exit simulation + attestation
-npm run cli -- serve --offline   # open http://localhost:8787/
+npm test && npm run typecheck          # full offline unit + HTTP + MCP + x402 suite
+npm run demo                           # offline CRITICAL dossier (3-tier exit + Memo v2)
+npx tsx src/cli.ts compare SoundFixtureMint111111111111111111111111,WashTradeFixtureMint11111111111111111111,RugRiskFixtureMint1111111111111111111111 --offline
+npm run cli -- serve --offline         # open http://localhost:8787/
 ```
-Live mode: set `COINGECKO_API_KEY` (and optionally `SOLANA_RPC_URL`), drop `--offline`.
-
-## Safety & design notes
-- Read-only: no keys, no transaction signing, no custody.
-- Deterministic offline fixtures make the demo and tests reproducible.
-- Heuristic analysis, not financial advice.
 
 ## Links
-- Live Demo (Agent Terminal UI + `/scan` + `/mcp` + `/.well-known/x402`): https://coingecko-longtail-agent.yan8925298.workers.dev
-- x402scan Directory (4/4 resources, Solana USDC v2): https://www.x402scan.com/server/c5162bc1-30f4-453e-b328-d7b69f2c8319
-- Official MCP Registry: `io.github.xgbtxy/coingecko-longtail-agent` (`https://registry.modelcontextprotocol.io/v0.1/servers?search=coingecko-longtail-agent`)
-- Repo: https://github.com/xgbtxy/coingecko-longtail-agent
-- Demo video: _<add link>_ (script in `DEMO_SCRIPT.md`)
-- License: MIT
+- **Live Agent Terminal UI & API**: https://coingecko-longtail-agent.yan8925298.workers.dev
+- **x402scan Verified Server**: https://www.x402scan.com/server/c5162bc1-30f4-453e-b328-d7b69f2c8319
+- **Official MCP Registry**: `io.github.xgbtxy/coingecko-longtail-agent` (`https://registry.modelcontextprotocol.io/v0.1/servers?search=coingecko-longtail-agent`)
+- **LLM Discovery & OpenAPI**: https://coingecko-longtail-agent.yan8925298.workers.dev/llms.txt · https://coingecko-longtail-agent.yan8925298.workers.dev/openapi.json
+- **GitHub Repository**: https://github.com/xgbtxy/coingecko-longtail-agent
+- **Demo Video**: _<add link>_ (walkthrough in `DEMO_SCRIPT.md`)
+- **License**: MIT

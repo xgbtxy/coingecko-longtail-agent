@@ -2,7 +2,7 @@ import { SOLANA_USDC_MINT, type ExitLiquidity, type ExitProbe, type RiskFlag } f
 import type { FetchFn } from "./coingecko.js";
 
 export const JUPITER_QUOTE_URL = "https://lite-api.jup.ag/swap/v1/quote";
-export const SELL_SIZES_USD = [500, 2500] as const;
+export const SELL_SIZES_USD = [500, 2500, 10000] as const;
 export const SLIPPAGE_FLAG_PCT = 15;
 
 export interface JupiterOpts { baseUrl?: string; fetchFn?: FetchFn; timeoutMs?: number; sizesUsd?: readonly number[] }
@@ -42,26 +42,61 @@ export class JupiterClient {
   }
 
   /** Never throws: failures yield a probe with `error` and route=false. */
-  async simulateExit(mint: string, decimals: number, priceUsd: number): Promise<ExitLiquidity> {
+  async simulateExit(mint: string, decimals: number, priceUsd: number, paperLiquidityUsd?: number | null): Promise<ExitLiquidity> {
     const probes = await Promise.all(this.sizes.map((s) => this.probe(mint, decimals, priceUsd, s)));
-    return summarizeExit(probes);
+    return summarizeExit(probes, paperLiquidityUsd);
   }
 }
 
-export function summarizeExit(probes: ExitProbe[]): ExitLiquidity {
+export function summarizeExit(probes: ExitProbe[], paperLiquidityUsd?: number | null): ExitLiquidity {
   const routed = probes.filter((p) => p.route);
   const worst = routed.reduce((m, p) => Math.max(m, p.slippagePct ?? 0), 0);
   const allFailedNetwork = probes.length > 0 && probes.every((p) => !p.route && p.error !== null && !/^HTTP 4|no route|COULD_NOT/i.test(p.error));
   const status: ExitLiquidity["status"] = allFailedNetwork ? "unavailable" : routed.length === 0 ? "no_route" : worst > SLIPPAGE_FLAG_PCT ? "illiquid" : "ok";
-  return { source: "Jupiter quote API (read-only)", status, worstSlippagePct: routed.length ? worst : null, probes };
+  const maxSafeExitUsd = status === "unavailable"
+    ? null
+    : routed.filter((p) => (p.slippagePct ?? 100) <= SLIPPAGE_FLAG_PCT).reduce((m, p) => Math.max(m, p.sellUsd), 0);
+
+  let impliedRealLiquidityUsd: number | null = null;
+  let paperVsRealRatio: number | null = null;
+  if (status === "no_route") {
+    impliedRealLiquidityUsd = 0;
+  } else if (routed.length > 0) {
+    const deepest = [...routed].sort((a, b) => b.sellUsd - a.sellUsd)[0];
+    const slipFrac = (deepest.slippagePct ?? 0) / 100;
+    if (slipFrac > 0.0001 && (deepest.outUsd ?? 0) > 0) {
+      impliedRealLiquidityUsd = Math.round((2 * deepest.outUsd!) / slipFrac);
+    } else if ((deepest.outUsd ?? 0) > 0) {
+      impliedRealLiquidityUsd = Math.round(Math.max(paperLiquidityUsd ?? 0, deepest.sellUsd * 200));
+    }
+    if (paperLiquidityUsd != null && paperLiquidityUsd > 0 && impliedRealLiquidityUsd != null && impliedRealLiquidityUsd > 0) {
+      paperVsRealRatio = Math.round((paperLiquidityUsd / impliedRealLiquidityUsd) * 100) / 100;
+    }
+  }
+
+  return {
+    source: "Jupiter quote API (read-only)",
+    status,
+    worstSlippagePct: routed.length ? worst : null,
+    maxSafeExitUsd,
+    impliedRealLiquidityUsd,
+    paperVsRealRatio,
+    probes,
+  };
 }
 
 /** Risk flag derived from exit liquidity, or null when exit looks healthy / unknown. */
 export function exitFlag(x: ExitLiquidity | null | undefined): RiskFlag | null {
   if (!x || x.status === "unavailable" || x.status === "ok") return null;
   if (x.status === "no_route") return { code: "NO_EXIT_ROUTE", severity: "high", message: "No Jupiter route to sell into USDC - liquidity may be paper-only or the token is untradeable", points: 20 };
-  const small = x.probes.find((p) => p.route && (p.slippagePct ?? 0) > SLIPPAGE_FLAG_PCT);
-  return { code: "EXIT_SLIPPAGE", severity: "high", message: `Simulated $${small?.sellUsd ?? ""} sell loses ${x.worstSlippagePct?.toFixed(1)}% to slippage (>${SLIPPAGE_FLAG_PCT}%) - real exit liquidity is thinner than reported`, points: 15 };
+  const firstBroken = x.probes.find((p) => p.route && (p.slippagePct ?? 0) > SLIPPAGE_FLAG_PCT);
+  const ratioNote = x.paperVsRealRatio != null && x.paperVsRealRatio >= 2 ? ` (paper/real depth ${x.paperVsRealRatio.toFixed(1)}x)` : "";
+  return {
+    code: "EXIT_SLIPPAGE",
+    severity: "high",
+    message: `Simulated $${firstBroken?.sellUsd ?? ""} sell loses ${(firstBroken?.slippagePct ?? x.worstSlippagePct)?.toFixed(1)}% to slippage (worst ${x.worstSlippagePct?.toFixed(1)}% > ${SLIPPAGE_FLAG_PCT}%, max safe exit $${x.maxSafeExitUsd ?? 0})${ratioNote} - real exit liquidity is thinner than reported`,
+    points: 15,
+  };
 }
 
 /** Deterministic offline Jupiter quote emulator (constant-product per fixture mint). */

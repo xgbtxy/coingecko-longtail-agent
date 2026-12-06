@@ -1,7 +1,9 @@
 import { ATTRIBUTION, SOLANA_USDC_MINT } from "./types.js";
 import type { Sentinel } from "./agent.js";
 import { FIXTURE_MINTS } from "./fixtures.js";
-import { paymentRequiredResponse, paymentRequirements, SOLANA_MAINNET, verifyPayment, type X402Config } from "./x402.js";
+import { paymentRequiredResponse, SOLANA_MAINNET, verifyPayment, type X402Config } from "./x402.js";
+
+export const VERSION = "0.3.0";
 
 export interface ServerOpts {
   sentinel: Sentinel;
@@ -10,8 +12,33 @@ export interface ServerOpts {
 }
 
 const TOOLS = [
-  { name: "analyze_token", description: "Free Solana long-tail risk summary (mint or query). Data by CoinGecko API", inputSchema: { type: "object", properties: { target: { type: "string" } }, required: ["target"] } },
-  { name: "scan_longtail", description: "Scan new/trending Solana pools ranked by risk-adjusted opportunity. Data by CoinGecko API", inputSchema: { type: "object", properties: { limit: { type: "number" } } } },
+  {
+    name: "analyze_token",
+    description: "Free Solana long-tail risk & 3-tier Jupiter exit-liquidity summary ($500/$2.5K/$10K) with Memo v2 digest (mint or query). Data by CoinGecko API",
+    inputSchema: { type: "object", properties: { target: { type: "string", description: "Solana SPL mint address or token search query" } }, required: ["target"] },
+  },
+  {
+    name: "scan_longtail",
+    description: "Scan new/trending Solana pools ranked by risk-adjusted opportunity. Data by CoinGecko API",
+    inputSchema: { type: "object", properties: { limit: { type: "number", description: "Max pools to return (default 10)" } } },
+  },
+  {
+    name: "compare_longtail_tokens",
+    description: "Compare 2-5 Solana tokens side-by-side ranked by structural safety and real Jupiter USDC exit liquidity ($500 / $2,500 / $10,000). Data by CoinGecko API",
+    inputSchema: {
+      type: "object",
+      properties: {
+        targets: {
+          type: "array",
+          items: { type: "string" },
+          minItems: 2,
+          maxItems: 5,
+          description: "2 to 5 Solana token mint addresses or search queries to compare",
+        },
+      },
+      required: ["targets"],
+    },
+  },
 ];
 
 const CORS: Record<string, string> = {
@@ -39,44 +66,442 @@ async function withRateLimitFallback<T>(
 
 function freeView(d: Awaited<ReturnType<Sentinel["analyze"]>>) {
   return {
-    attribution: ATTRIBUTION, mode: "free", mint: d.mint, name: d.pool?.name ?? null,
-    riskScore: d.risk?.score ?? null, level: d.risk?.level ?? null, verdict: d.verdict,
+    attribution: ATTRIBUTION,
+    mode: "free" as const,
+    mint: d.mint,
+    name: d.pool?.name ?? null,
+    priceUsd: d.pool?.priceUsd ?? null,
+    liquidityUsd: d.pool?.liquidityUsd ?? null,
+    fdvUsd: d.pool?.fdvUsd ?? null,
+    volume24hUsd: d.pool?.volume24hUsd ?? null,
+    riskScore: d.risk?.score ?? null,
+    anomalyScore: d.risk?.anomalyScore ?? null,
+    level: d.risk?.level ?? null,
+    verdict: d.verdict,
     topFlags: (d.risk?.flags ?? []).slice(0, 3).map((f) => f.code),
+    flags: d.risk?.flags ?? [],
     exitStatus: d.exitLiquidity?.status ?? null,
+    worstSlippagePct: d.exitLiquidity?.worstSlippagePct ?? null,
+    maxSafeExitUsd: d.exitLiquidity?.maxSafeExitUsd ?? null,
+    paperVsRealRatio: d.exitLiquidity?.paperVsRealRatio ?? null,
+    exitLiquidity: d.exitLiquidity ?? null,
     decisionDigest: d.attestation?.decisionDigest ?? null,
+    attestation: d.attestation ?? null,
     upgrade: "GET /premium/analyze?q=<mint> with X-PAYMENT (Solana USDC x402)",
   };
 }
 
-const PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Solana Long-Tail Sentinel - Data by CoinGecko API</title><style>
-:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;background:#0b0f14;color:#d6e2ee;font:14px/1.5 ui-monospace,Consolas,monospace}
-header,footer{padding:14px 20px;background:#111821;border-bottom:1px solid #1f2b38}footer{border-top:1px solid #1f2b38;border-bottom:0;margin-top:24px;text-align:center;color:#8aa0b6}
-h1{margin:0;font-size:18px;color:#7cf0b0}.attr{color:#f5c542;font-weight:bold}main{max-width:960px;margin:0 auto;padding:20px}
-.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}input[type=text]{flex:1;min-width:260px;background:#0f1620;color:#d6e2ee;border:1px solid #2a3b4d;padding:8px;border-radius:6px}
-button{background:#1b2a3a;color:#d6e2ee;border:1px solid #2f4760;padding:8px 14px;border-radius:6px;cursor:pointer}button:hover{background:#25405a}
-pre{background:#070a0e;border:1px solid #1f2b38;border-radius:6px;padding:14px;white-space:pre-wrap;word-break:break-word;min-height:220px}label{color:#8aa0b6}
-</style></head><body><header><h1>&gt; Solana Long-Tail Sentinel</h1><div class="attr">Data by CoinGecko API</div></header><main>
-<div class="row"><input id="q" type="text" placeholder="Solana mint address or token name" autocomplete="off">
-<button id="fillRug" type="button">Fixture: RUGGY</button><button id="fillOk" type="button">Fixture: SOLID</button></div>
-<div class="row"><button id="scan">/scan</button><button id="analyze">/analyze</button><button id="premium">/premium/analyze</button>
-<label><input id="demo" type="checkbox"> offline fixture mode (?demo=1)</label>
-<label><input id="dev" type="checkbox"> send dev-paid header (X402_DEV_MODE=1)</label></div>
-<div id="picks" class="row"></div>
-<pre id="out">Click /scan or pick a Fixture mint above to run the agent. Free tier returns a risk summary; /premium/analyze enforces Solana USDC x402 and returns the full dossier with Jupiter exit-liquidity simulation and an unsigned Solana Memo v2 attestation.</pre>
-</main><footer>Data by CoinGecko API - heuristic analysis, not financial advice. Read-only: the agent never holds keys.</footer>
+function buildLlmsTxt(origin: string, payTo: string, priceUsdc: number): string {
+  return [
+    `# Solana Long-Tail Alpha & Risk Sentinel (v${VERSION})`,
+    "",
+    `> ${ATTRIBUTION}. Read-only, non-custodial Solana long-tail token due-diligence, 3-tier Jupiter USDC exit-liquidity ($500 / $2,500 / $10,000), side-by-side comparison matrix, and unsigned Solana Memo v2 attestation agent.`,
+    "",
+    "## HTTP Endpoints",
+    `- \`GET ${origin}/scan?limit=10\` — Discover new & trending Solana pools on CoinGecko Onchain ranked by risk-adjusted opportunity.`,
+    `- \`GET ${origin}/analyze?q=<mint|query>\` — Free risk summary, 3-tier Jupiter exit-liquidity curve ($500/$2.5K/$10K), maxSafeExitUsd, paperVsRealRatio, and unsigned Memo v2 attestation.`,
+    `- \`GET ${origin}/compare?q=<mint1>,<mint2>[,<mint3>...]\` — Side-by-side comparison matrix for 2-5 Solana tokens ranked by structural safety and real executable USDC depth, returning \`recommendedPick\` and \`highestRiskWarning\`.`,
+    `- \`GET ${origin}/premium/analyze?q=<mint|query>\` — Full due-diligence dossier (cross-pool routing, SPL mint/holder telemetry, analyst notes, Markdown report) gated via x402 v2 Solana USDC.`,
+    `- \`POST ${origin}/mcp\` — Streamable HTTP MCP JSON-RPC 2.0 server (\`initialize\`, \`tools/list\`, \`tools/call\`).`,
+    `- \`GET ${origin}/.well-known/x402\` — Machine-readable x402 v2 service & payment discovery metadata.`,
+    `- \`GET ${origin}/openapi.json\` — OpenAPI 3.1 specification (x402scan compatible).`,
+    `- \`GET ${origin}/health\` — Service health & attribution probe.`,
+    `  (Append \`?demo=1\` to \`/scan\`, \`/analyze\`, \`/compare\`, or \`/premium/analyze\` for deterministic offline fixture responses.)`,
+    "",
+    "## MCP Tools (`POST /mcp`)",
+    "- `scan_longtail` — `{ limit?: number }`: Rank emerging Solana pools by opportunity vs structural risk.",
+    "- `analyze_token` — `{ target: string }`: Inspect a Solana token mint or search query with 3-tier Jupiter exit-liquidity probes.",
+    "- `compare_longtail_tokens` — `{ targets: string[] }`: Compare 2-5 Solana tokens side-by-side with safety/exitability ranking.",
+    "",
+    "## x402 v2 Solana USDC Payment Protocol",
+    `- Protected Resource: \`GET ${origin}/premium/analyze?q=<mint>\``,
+    `- Network (CAIP-2): \`${SOLANA_MAINNET}\``,
+    `- Asset (SPL USDC): \`${SOLANA_USDC_MINT}\``,
+    `- Price: \`${priceUsdc} USDC\` (\`${Math.round(priceUsdc * 1_000_000)}\` base units, 6 decimals)`,
+    `- Recipient (\`payTo\`): \`${payTo || "configured via X402_PAY_TO"}\``,
+    "- Flow: Unpaid GET returns HTTP `402` with base64 `PAYMENT-REQUIRED` header; resend with `PAYMENT-SIGNATURE` (or `X-PAYMENT`) header verified via facilitator.",
+    "",
+    "## Security & Attribution",
+    "- 100% Read-Only & Non-Custodial: The agent holds zero private keys and never signs or broadcasts transactions.",
+    "- On-Chain Auditability: Emits unsigned Solana Memo v2 (`MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr`) SHA-256 decision instructions.",
+    `- Attribution: ${ATTRIBUTION}. Heuristic analysis only, not financial advice.`,
+    "",
+  ].join("\n");
+}
+
+const PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Solana Long-Tail Sentinel v${VERSION} - Data by CoinGecko API</title><style>
+:root{color-scheme:dark;--bg:#070b10;--panel:#0e151f;--panel2:#131d2a;--line:#1e2d3f;--fg:#dce7f3;--muted:#88a0b8;--green:#2ee59d;--amber:#f5c542;--orange:#ff8c42;--red:#ff4d6d;--cyan:#4ea8de}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 15% 0%,#112031 0%,var(--bg) 55%);color:var(--fg);font:13.5px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace}
+header{padding:16px 22px;background:rgba(14,21,31,.92);border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px}
+footer{padding:16px 22px;background:#0b1119;border-top:1px solid var(--line);margin-top:28px;text-align:center;color:var(--muted);font-size:12.5px}
+h1{margin:0;font-size:18px;color:var(--green);letter-spacing:.3px}.sub{color:var(--muted);font-size:12px;margin-top:2px}
+.badges{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.badge{padding:4px 10px;border-radius:999px;font-size:11.5px;border:1px solid var(--line);background:var(--panel2);color:var(--fg);text-decoration:none}
+.attr{background:rgba(245,197,66,.13);border-color:rgba(245,197,66,.5);color:var(--amber);font-weight:700}
+.badge-green{background:rgba(46,229,157,.1);border-color:rgba(46,229,157,.4);color:var(--green)}
+main{max-width:1120px;margin:0 auto;padding:18px 20px}
+.demo-strip{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:10px 12px;background:var(--panel);border:1px solid var(--line);border-radius:8px;margin-bottom:12px}
+.demo-strip .lbl{color:var(--amber);font-weight:700;font-size:12px;margin-right:4px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px}
+input[type=text]{flex:1;min-width:260px;background:#0a1018;color:var(--fg);border:1px solid #293c52;padding:9px 11px;border-radius:6px;font:inherit}
+input[type=text]:focus{outline:none;border-color:var(--green)}
+button{background:#162435;color:var(--fg);border:1px solid #2b435e;padding:7px 13px;border-radius:6px;cursor:pointer;font:inherit;font-size:12.5px;transition:all .14s}
+button:hover:not(:disabled){background:#20364f;border-color:#42678f}
+button:disabled{opacity:.45;cursor:not-allowed}
+.btn-cta{background:rgba(46,229,157,.14);border-color:rgba(46,229,157,.55);color:var(--green);font-weight:700}
+.btn-cta:hover:not(:disabled){background:rgba(46,229,157,.24)}
+.btn-warn{background:rgba(245,197,66,.13);border-color:rgba(245,197,66,.5);color:var(--amber);font-weight:700}
+.btn-x402{background:rgba(78,168,222,.14);border-color:rgba(78,168,222,.55);color:#7cc6f5;font-weight:700}
+label{color:var(--muted);font-size:12.5px;display:inline-flex;align-items:center;gap:5px;cursor:pointer}
+.toolbar{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin:12px 0 10px}
+.tabs{display:inline-flex;border:1px solid var(--line);border-radius:6px;overflow:hidden}
+.tabs button{border:0;border-radius:0;background:var(--panel);padding:6px 13px}
+.tabs button.active{background:#1f344d;color:var(--green);font-weight:700}
+.status-pill{font-size:12px;color:var(--muted)}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px 16px;margin-bottom:12px}
+.card h2,.card h3{margin:0 0 10px;font-size:14px;color:#b8d0e8;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin-bottom:12px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;margin-top:10px}
+.kpi{background:#090e15;border:1px solid #1a2736;border-radius:6px;padding:8px 10px}
+.kpi .k{font-size:11px;color:var(--muted);text-transform:uppercase}.kpi .v{font-size:15px;font-weight:700;margin-top:2px}
+.lvl{display:inline-block;padding:3px 9px;border-radius:5px;font-weight:700;font-size:12px;letter-spacing:.4px}
+.lvl-LOW{background:rgba(46,229,157,.16);color:var(--green);border:1px solid rgba(46,229,157,.45)}
+.lvl-MEDIUM{background:rgba(245,197,66,.16);color:var(--amber);border:1px solid rgba(245,197,66,.45)}
+.lvl-HIGH{background:rgba(255,140,66,.18);color:var(--orange);border:1px solid rgba(255,140,66,.5)}
+.lvl-CRITICAL{background:rgba(255,77,109,.18);color:var(--red);border:1px solid rgba(255,77,109,.55)}
+.lvl-UNKNOWN{background:#1a2430;color:var(--muted);border:1px solid #2f4054}
+.meter{height:8px;background:#090e15;border-radius:99px;overflow:hidden;border:1px solid #1b2938;margin-top:6px}
+.meter > span{display:block;height:100%;border-radius:99px}
+.flags{display:flex;flex-direction:column;gap:6px}
+.flag{display:flex;gap:8px;align-items:baseline;background:#090e15;border:1px solid #1a2736;padding:7px 10px;border-radius:6px;font-size:12.5px}
+.flag-sev{font-size:10.5px;font-weight:700;padding:1px 6px;border-radius:4px;text-transform:uppercase;white-space:nowrap}
+.sev-high{background:rgba(255,77,109,.2);color:var(--red)}.sev-medium{background:rgba(245,197,66,.18);color:var(--amber)}.sev-low{background:rgba(78,168,222,.2);color:var(--cyan)}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+th,td{padding:8px 9px;border-bottom:1px solid #192636;text-align:left;vertical-align:middle}
+th{color:var(--muted);font-size:11.5px;text-transform:uppercase;background:#0a1018}
+tr:hover td{background:rgba(255,255,255,.02)}
+.codebox{background:#070a0f;border:1px solid #1b2838;border-radius:6px;padding:10px;font-size:12px;overflow-x:auto;white-space:pre-wrap;word-break:break-all;color:#bdd3ea}
+pre#out{background:#070a0e;border:1px solid var(--line);border-radius:8px;padding:14px;white-space:pre-wrap;word-break:break-word;min-height:220px;margin:0}
+.hidden{display:none!important}
+.svg-wrap{background:#080d14;border:1px solid #1a2838;border-radius:6px;padding:8px;overflow-x:auto}
+svg text{font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
+</style></head><body>
+<header>
+  <div>
+    <h1>&gt; Solana Long-Tail Sentinel <span style="color:#88a0b8;font-size:13px">v${VERSION}</span></h1>
+    <div class="sub">Autonomous Risk, 3-Tier Jupiter Exit-Liquidity ($500 / $2.5K / $10K) &amp; Unsigned Solana Memo v2 Agent</div>
+  </div>
+  <div class="badges">
+    <span class="badge attr">Data by CoinGecko API</span>
+    <span class="badge badge-green">0 Keys · Non-Custodial</span>
+    <a class="badge" href="/.well-known/x402">x402 v2 USDC</a>
+    <a class="badge" href="/openapi.json">OpenAPI 3.1</a>
+    <a class="badge" href="/llms.txt">llms.txt</a>
+  </div>
+</header>
+<main>
+  <div class="demo-strip">
+    <span class="lbl">ONE-CLICK JUDGE DEMOS:</span>
+    <button id="btnLiveScan" class="btn-cta" type="button">Scan Live Solana Pools</button>
+    <button id="btnDemoCompare" class="btn-warn" type="button">Demo: RUGGY vs SOLID Compare</button>
+    <button id="btnInspect402" class="btn-x402" type="button">Inspect x402 402 Challenge</button>
+    <label style="margin-left:auto"><input id="demo" type="checkbox"> offline fixture mode (?demo=1)</label>
+    <label><input id="dev" type="checkbox"> dev-paid header (X402_DEV_MODE=1)</label>
+  </div>
+  <div class="row">
+    <input id="q" type="text" placeholder="Solana mint, query, or 2-5 comma-separated mints for /compare" autocomplete="off">
+    <button id="fillRug" type="button">Fixture: RUGGY</button>
+    <button id="fillWash" type="button">Fixture: WASHY</button>
+    <button id="fillOk" type="button">Fixture: SOLID</button>
+  </div>
+  <div class="row">
+    <button id="scan" type="button">/scan</button>
+    <button id="analyze" type="button">/analyze</button>
+    <button id="compareBtn" type="button">/compare</button>
+    <button id="premium" type="button">/premium/analyze (x402)</button>
+  </div>
+  <div id="picks" class="row"></div>
+  <div class="toolbar">
+    <div class="tabs">
+      <button id="tabVis" type="button" class="active">Visual Panel</button>
+      <button id="tabRaw" type="button">Raw JSON + Markdown</button>
+    </div>
+    <div id="statusPill" class="status-pill">Ready · Data by CoinGecko API</div>
+  </div>
+  <div id="visual">
+    <div class="card">
+      <h2><span>Interactive Agent Terminal Ready</span><span class="badge attr">Data by CoinGecko API</span></h2>
+      <div style="color:#9db4cc;margin-bottom:10px">Pick a one-click demo above: scan live CoinGecko Onchain Solana pools, compare <b>RUGGY vs WASHY vs SOLID</b> across 3 simulated Jupiter sell tiers (<b>$500 / $2,500 / $10,000</b>), or inspect the native <b>Solana USDC x402 v2</b> HTTP 402 challenge.</div>
+      <div id="mcpBootBox"></div>
+    </div>
+  </div>
+  <pre id="out" class="hidden">Click a One-Click Demo or /scan above to run the agent. Free tier returns risk + 3-tier Jupiter exit-liquidity simulation + Memo v2 attestation; /compare ranks 2-5 tokens side-by-side; /premium/analyze enforces Solana USDC x402.</pre>
+</main>
+<footer>Data by CoinGecko API - heuristic analysis, not financial advice. Read-only: the agent never holds keys. · <a href="https://glama.ai/mcp/connectors/io.github.xgbtxy/coingecko-longtail-agent" rel="noopener">Glama MCP Connector</a></footer>
 <script>
-const out=document.getElementById('out'),q=document.getElementById('q'),demo=document.getElementById('demo');
+const out=document.getElementById('out'),vis=document.getElementById('visual'),q=document.getElementById('q'),demo=document.getElementById('demo'),dev=document.getElementById('dev'),statusPill=document.getElementById('statusPill');
+const tabVis=document.getElementById('tabVis'),tabRaw=document.getElementById('tabRaw');
+let viewMode='vis',selectedMints=new Set();
+
+function esc(v){return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
+function fmtUsd(n){if(n==null||!Number.isFinite(Number(n)))return 'n/a';const x=Number(n);if(x>=1e6)return '$'+(x/1e6).toFixed(2)+'M';if(x>=1e3)return '$'+Math.round(x).toLocaleString('en-US');if(x>=1)return '$'+x.toFixed(2);if(x===0)return '$0';return '$'+x.toPrecision(3)}
+function lvlColor(l){return l==='LOW'?'#2ee59d':l==='MEDIUM'?'#f5c542':l==='HIGH'?'#ff8c42':l==='CRITICAL'?'#ff4d6d':'#88a0b8'}
+function setView(m){viewMode=m;tabVis.className=m==='vis'?'active':'';tabRaw.className=m==='raw'?'active':'';vis.classList.toggle('hidden',m!=='vis');out.classList.toggle('hidden',m!=='raw')}
+tabVis.onclick=function(){setView('vis')};tabRaw.onclick=function(){setView('raw')};
+
+function copyText(txt,btn){
+  const done=function(){const old=btn.textContent;btn.textContent='Copied!';setTimeout(function(){btn.textContent=old},1300)};
+  if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(txt).then(done).catch(function(){})}else{done()}
+}
+
+function mcpSnippet(){
+  return JSON.stringify({mcpServers:{'coingecko-longtail-agent':{type:'streamable-http',url:location.origin+'/mcp'}}},null,2);
+}
+
+function renderMcpCard(){
+  const cfg=mcpSnippet();
+  return '<div class="card"><h3><span>Claude Desktop / Cursor MCP Config (Streamable HTTP)</span><button type="button" class="copy-mcp">Copy MCP Config</button></h3><div class="codebox">'+esc(cfg)+'</div></div>';
+}
+
+function bindCopyButtons(root){
+  root.querySelectorAll('.copy-mcp').forEach(function(b){b.onclick=function(){copyText(mcpSnippet(),b)}});
+  root.querySelectorAll('[data-copy]').forEach(function(b){b.onclick=function(){copyText(b.getAttribute('data-copy')||'',b)}});
+}
+document.getElementById('mcpBootBox').innerHTML=renderMcpCard();bindCopyButtons(document.getElementById('mcpBootBox'));
+
 function withDemo(p){return demo.checked?(p+(p.includes('?')?'&':'?')+'demo=1'):p}
-async function run(path,headers){const u=withDemo(path);out.textContent='Running '+u+' ...';
-try{const r=await fetch(u,{headers:headers||{}});const t=await r.text();let j;try{j=JSON.parse(t)}catch(e){}
-let s=j&&typeof j.markdown==='string'?j.markdown+'\\n\\n--- JSON ---\\n'+JSON.stringify(Object.assign({},j,{markdown:undefined}),null,2):(j?JSON.stringify(j,null,2):t);
-if(j&&Array.isArray(j.results))renderPicks(j.results);out.textContent='HTTP '+r.status+'\\n'+s}catch(e){out.textContent='Error: '+e.message}}
-function renderPicks(rs){const box=document.getElementById('picks');box.textContent='';rs.slice(0,6).forEach(function(x){const b=document.createElement('button');b.type='button';b.className='pick';b.textContent=x.name+' ['+x.riskScore+']';b.onclick=function(){q.value=x.mint;run('/analyze?q='+encodeURIComponent(x.mint))};box.appendChild(b)})}
-document.getElementById('fillRug').onclick=function(){q.value='${FIXTURE_MINTS.rug}';demo.checked=true};
-document.getElementById('fillOk').onclick=function(){q.value='${FIXTURE_MINTS.solid}';demo.checked=true};
+
+function buildSlippageSvg(liqUsd,x){
+  const probes=(x&&Array.isArray(x.probes))?x.probes:[];
+  const tiers=[500,2500,10000];
+  const paper=Number(liqUsd||0);
+  const implied=x&&x.impliedRealLiquidityUsd!=null?Number(x.impliedRealLiquidityUsd):(x&&x.paperVsRealRatio&&x.paperVsRealRatio>0?paper/x.paperVsRealRatio:0);
+  const maxLiq=Math.max(1,paper,implied);
+  const pH=Math.max(4,Math.round((paper/maxLiq)*118));
+  const rH=Math.max(4,Math.round((implied/maxLiq)*118));
+  const ratio=x&&x.paperVsRealRatio!=null?Number(x.paperVsRealRatio):null;
+  const rCol=ratio&&ratio>=2?'#ff4d6d':'#2ee59d';
+  let s='<div class="svg-wrap"><svg viewBox="0 0 680 212" width="100%" height="212" role="img" aria-label="Paper Liquidity vs Real Jupiter Exit Slippage">';
+  s+='<rect x="0" y="0" width="680" height="212" fill="#080d14"/>';
+  s+='<text x="16" y="20" fill="#b8d0e8" font-size="11.5" font-weight="bold">PAPER vs EXECUTABLE DEPTH</text>';
+  s+='<line x1="16" y1="166" x2="232" y2="166" stroke="#24364b" stroke-width="1"/>';
+  s+='<rect x="38" y="'+(166-pH)+'" width="62" height="'+pH+'" rx="4" fill="#4ea8de"/>';
+  s+='<text x="69" y="'+(160-pH)+'" fill="#dce7f3" font-size="11" text-anchor="middle">'+esc(fmtUsd(paper))+'</text>';
+  s+='<text x="69" y="183" fill="#88a0b8" font-size="10.5" text-anchor="middle">Paper Liq</text>';
+  s+='<rect x="136" y="'+(166-rH)+'" width="62" height="'+rH+'" rx="4" fill="'+rCol+'"/>';
+  s+='<text x="167" y="'+(160-rH)+'" fill="'+rCol+'" font-size="11" text-anchor="middle">'+esc(x&&x.status==='unavailable'?'n/a':fmtUsd(implied))+'</text>';
+  s+='<text x="167" y="183" fill="#88a0b8" font-size="10.5" text-anchor="middle">Real Depth</text>';
+  if(ratio!=null){s+='<text x="118" y="202" fill="'+(ratio>=2?'#ff4d6d':'#2ee59d')+'" font-size="11" font-weight="bold" text-anchor="middle">'+(ratio>=2?'Paper/Real '+ratio.toFixed(1)+'x TRAP':'Paper/Real '+ratio.toFixed(2)+'x OK')+'</text>'}
+  s+='<line x1="252" y1="14" x2="252" y2="198" stroke="#1b2a3b" stroke-dasharray="3,3"/>';
+  s+='<text x="272" y="20" fill="#b8d0e8" font-size="11.5" font-weight="bold">JUPITER EXIT SLIPPAGE CURVE ($500 / $2.5K / $10K -> USDC)</text>';
+  s+='<line x1="272" y1="166" x2="660" y2="166" stroke="#24364b" stroke-width="1"/>';
+  const y15=166-Math.round(0.15*120);
+  s+='<line x1="272" y1="'+y15+'" x2="660" y2="'+y15+'" stroke="#f5c542" stroke-width="1" stroke-dasharray="4,4"/>';
+  s+='<text x="658" y="'+(y15-4)+'" fill="#f5c542" font-size="10" text-anchor="end">15% safe threshold</text>';
+  tiers.forEach(function(t,idx){
+    const p=probes.find(function(k){return k.sellUsd===t})||probes[idx];
+    const bx=305+idx*118;
+    const lbl=t>=1000?'$'+(t/1000)+'K':'$'+t;
+    if(!p||!p.route){
+      const noR=p&&p.error&&/400|404|route/i.test(p.error);
+      const bh=noR?120:24;
+      const col=noR?'#ff4d6d':'#5b7088';
+      s+='<rect x="'+bx+'" y="'+(166-bh)+'" width="68" height="'+bh+'" rx="4" fill="'+col+'" fill-opacity="0.35" stroke="'+col+'"/>';
+      s+='<text x="'+(bx+34)+'" y="'+(160-bh)+'" fill="'+col+'" font-size="10.5" font-weight="bold" text-anchor="middle">'+(noR?'NO ROUTE':'UNAVAIL')+'</text>';
+      s+='<text x="'+(bx+34)+'" y="183" fill="#dce7f3" font-size="11" text-anchor="middle">Sell '+lbl+'</text>';
+    }else{
+      const sl=Math.min(100,Math.max(0,Number(p.slippagePct||0)));
+      const bh=Math.max(4,Math.round((sl/100)*120));
+      const col=sl<=15?'#2ee59d':sl<=40?'#f5c542':'#ff4d6d';
+      s+='<rect x="'+bx+'" y="'+(166-bh)+'" width="68" height="'+bh+'" rx="4" fill="'+col+'"/>';
+      s+='<text x="'+(bx+34)+'" y="'+(160-bh)+'" fill="'+col+'" font-size="11.5" font-weight="bold" text-anchor="middle">'+sl.toFixed(1)+'%</text>';
+      s+='<text x="'+(bx+34)+'" y="183" fill="#dce7f3" font-size="11" text-anchor="middle">Sell '+lbl+'</text>';
+      s+='<text x="'+(bx+34)+'" y="198" fill="#88a0b8" font-size="10" text-anchor="middle">-> '+esc(fmtUsd(p.outUsd))+'</text>';
+    }
+  });
+  s+='</svg></div>';
+  return s;
+}
+
+function renderAnalyzeView(j){
+  const risk=j.risk||{score:j.riskScore,anomalyScore:j.anomalyScore,level:j.level,flags:j.flags||[]};
+  const pool=j.pool||{name:j.name,liquidityUsd:j.liquidityUsd,fdvUsd:j.fdvUsd,volume24hUsd:j.volume24hUsd,priceUsd:j.priceUsd};
+  const x=j.exitLiquidity||(j.exitStatus?{status:j.exitStatus,worstSlippagePct:j.worstSlippagePct,maxSafeExitUsd:j.maxSafeExitUsd,paperVsRealRatio:j.paperVsRealRatio,probes:[]}:null);
+  const lvl=risk.level||'UNKNOWN';
+  const sc=Number(risk.score||0),an=Number(risk.anomalyScore||0);
+  const safeExit=x&&x.maxSafeExitUsd!=null?fmtUsd(x.maxSafeExitUsd):'n/a';
+  const ratio=x&&x.paperVsRealRatio!=null?Number(x.paperVsRealRatio):null;
+  let h='';
+  if(j.fallbackNotice)h+='<div class="card" style="border-color:#f5c542;color:#f5c542">'+esc(j.fallbackNotice)+'</div>';
+  h+='<div class="card"><h2><span>'+esc(pool.name||j.mint)+' <span style="color:#88a0b8;font-weight:400;font-size:12px">('+esc(j.mode||'free')+' tier)</span></span><span class="lvl lvl-'+esc(lvl)+'">'+esc(lvl)+' · '+sc+'/100</span></h2>';
+  h+='<div style="color:#b8d0e8;margin-bottom:8px">'+esc(j.verdict||'')+'</div>';
+  h+='<div style="font-size:11.5px;color:#88a0b8">Mint: <code>'+esc(j.mint)+'</code> <button type="button" data-copy="'+esc(j.mint)+'" style="padding:2px 8px;font-size:11px;margin-left:6px">Copy Mint</button></div>';
+  h+='<div class="grid2" style="margin-top:10px;margin-bottom:4px"><div><div style="display:flex;justify-content:space-between;font-size:11.5px"><span>Structural Risk Score</span><b>'+sc+' / 100</b></div><div class="meter"><span style="width:'+Math.min(100,sc)+'%;background:'+lvlColor(lvl)+'"></span></div></div>';
+  h+='<div><div style="display:flex;justify-content:space-between;font-size:11.5px"><span>Wash-Trade / Bot Anomaly</span><b>'+an+' / 100</b></div><div class="meter"><span style="width:'+Math.min(100,an)+'%;background:'+(an>=40?'#ff4d6d':'#4ea8de')+'"></span></div></div></div>';
+  h+='<div class="kpis">';
+  h+='<div class="kpi"><div class="k">Paper Liquidity</div><div class="v">'+esc(fmtUsd(pool.liquidityUsd))+'</div></div>';
+  h+='<div class="kpi"><div class="k">Max Safe Exit (&lt;=15%)</div><div class="v" style="color:'+(x&&x.maxSafeExitUsd===0?'#ff4d6d':'#2ee59d')+'">'+esc(safeExit)+'</div></div>';
+  h+='<div class="kpi"><div class="k">Worst Slippage ($10K)</div><div class="v" style="color:'+(x&&x.worstSlippagePct>15?'#ff4d6d':'#dce7f3')+'">'+(x&&x.worstSlippagePct!=null?Number(x.worstSlippagePct).toFixed(1)+'%':'n/a')+'</div></div>';
+  h+='<div class="kpi"><div class="k">Paper / Real Ratio</div><div class="v" style="color:'+(ratio&&ratio>=2?'#ff4d6d':'#2ee59d')+'">'+(ratio!=null?ratio.toFixed(2)+'x':'n/a')+'</div></div>';
+  h+='<div class="kpi"><div class="k">24h Volume</div><div class="v">'+esc(fmtUsd(pool.volume24hUsd))+'</div></div>';
+  h+='<div class="kpi"><div class="k">Price USD</div><div class="v">'+esc(fmtUsd(pool.priceUsd))+'</div></div>';
+  h+='</div></div>';
+
+  h+='<div class="card"><h3><span>Paper Liquidity vs Real Jupiter Exit Slippage ($500 / $2.5K / $10K)</span><span class="badge">'+(x?esc(x.status.toUpperCase()):'NO JUPITER DATA')+'</span></h3>'+buildSlippageSvg(pool.liquidityUsd,x)+'</div>';
+
+  const flags=Array.isArray(risk.flags)&&risk.flags.length?risk.flags:(Array.isArray(j.topFlags)?j.topFlags.map(function(c){return{code:c,severity:'high',message:'Flagged in free summary',points:0}}):[]);
+  h+='<div class="card"><h3><span>Red Flags Evidence ('+flags.length+')</span><span class="badge attr">Data by CoinGecko API</span></h3>';
+  if(!flags.length){h+='<div class="badge badge-green">0 Structural Red Flags Detected</div>'}
+  else{h+='<div class="flags">';flags.forEach(function(f){h+='<div class="flag"><span class="flag-sev sev-'+esc(f.severity||'medium')+'">'+esc(f.severity||'flag')+(f.points?' +'+f.points:'')+'</span><b>'+esc(f.code)+'</b><span style="color:#9db4cc">'+esc(f.message||'')+'</span></div>'});h+='</div>'}
+  h+='</div>';
+
+  if(j.attestation&&j.attestation.instruction){
+    const attJson=JSON.stringify(j.attestation.instruction,null,2);
+    h+='<div class="card"><h3><span>Unsigned Solana Memo v2 Attestation (Zero Private Keys)</span><button type="button" data-copy="'+esc(attJson)+'">Copy Memo v2 JSON</button></h3>';
+    h+='<div style="font-size:12px;color:#88a0b8;margin-bottom:6px">Program: <code>'+esc(j.attestation.instruction.programId)+'</code> · SHA-256 Digest: <code>'+esc(j.attestation.decisionDigest)+'</code></div>';
+    h+='<div class="codebox">'+esc(attJson)+'</div></div>';
+  }
+  if(j.premium&&Array.isArray(j.premium.notes)){
+    h+='<div class="card"><h3><span>Premium Analyst Notes (Unlocked via Solana USDC x402)</span></h3><ul style="margin:0;padding-left:18px">';
+    j.premium.notes.forEach(function(n){h+='<li>'+esc(n)+'</li>'});h+='</ul></div>';
+  }
+  h+=renderMcpCard();
+  vis.innerHTML=h;bindCopyButtons(vis);
+}
+
+function renderScanView(j){
+  const rs=Array.isArray(j.results)?j.results:[];
+  selectedMints=new Set();
+  let h='<div class="card"><h2><span>Solana Long-Tail Pool Scan ('+rs.length+' pools)</span><div style="display:flex;gap:8px;align-items:center"><button id="pickTop3" type="button">Select Top 3</button><button id="compareSelectedBtn" class="btn-warn" type="button" disabled>Compare Selected (0/4)</button></div></h2>';
+  h+='<div style="color:#88a0b8;font-size:12px;margin-bottom:8px">Check 2 to 4 pools below and click <b>Compare Selected</b> to run side-by-side 3-tier Jupiter exit-liquidity comparison.</div>';
+  h+='<div style="overflow-x:auto"><table><thead><tr><th>Pick</th><th>Pool</th><th>Risk Level</th><th>Anomaly</th><th>Paper Liq</th><th>24h Vol</th><th>Opportunity</th><th>Action</th></tr></thead><tbody>';
+  rs.forEach(function(r){
+    h+='<tr><td><input type="checkbox" class="pool-chk" data-mint="'+esc(r.mint)+'"></td>';
+    h+='<td><b>'+esc(r.name)+'</b><div style="font-size:11px;color:#88a0b8">'+esc(r.mint.slice(0,6)+'...'+r.mint.slice(-4))+'</div></td>';
+    h+='<td><span class="lvl lvl-'+esc(r.level)+'">'+esc(r.level)+' ('+r.riskScore+')</span></td>';
+    h+='<td>'+r.anomalyScore+'/100</td>';
+    h+='<td>'+esc(fmtUsd(r.liquidityUsd))+'</td>';
+    h+='<td>'+esc(fmtUsd(r.volume24hUsd))+'</td>';
+    h+='<td><b>'+r.opportunity+'</b>/100</td>';
+    h+='<td><button type="button" class="row-analyze" data-mint="'+esc(r.mint)+'">Analyze</button></td></tr>';
+  });
+  h+='</tbody></table></div></div>'+renderMcpCard();
+  vis.innerHTML=h;bindCopyButtons(vis);
+  const cmpBtn=document.getElementById('compareSelectedBtn');
+  const syncChk=function(){
+    const n=selectedMints.size;
+    cmpBtn.textContent='Compare Selected ('+n+'/4)';
+    cmpBtn.disabled=n<2||n>4;
+  };
+  vis.querySelectorAll('.pool-chk').forEach(function(cb){
+    cb.onchange=function(){
+      const m=cb.getAttribute('data-mint');
+      if(cb.checked){if(selectedMints.size>=4){cb.checked=false;return}selectedMints.add(m)}else{selectedMints.delete(m)}
+      syncChk();
+    };
+  });
+  document.getElementById('pickTop3').onclick=function(){
+    selectedMints.clear();
+    vis.querySelectorAll('.pool-chk').forEach(function(cb,i){cb.checked=i<3;if(i<3)selectedMints.add(cb.getAttribute('data-mint'))});
+    syncChk();
+  };
+  cmpBtn.onclick=function(){
+    const arr=Array.from(selectedMints);
+    if(arr.length>=2&&arr.length<=4){q.value=arr.join(',');run('/compare?q='+encodeURIComponent(arr.join(',')))}
+  };
+  vis.querySelectorAll('.row-analyze').forEach(function(b){
+    b.onclick=function(){const m=b.getAttribute('data-mint');q.value=m;run('/analyze?q='+encodeURIComponent(m))};
+  });
+}
+
+function renderCompareView(j){
+  const rec=j.recommendedPick||{},warn=j.highestRiskWarning||{};
+  let h='<div class="grid2">';
+  h+='<div class="card" style="border-color:'+(rec.safe?'rgba(46,229,157,.5)':'rgba(245,197,66,.5)')+';margin-bottom:0"><h3><span>Recommended Pick</span><span class="lvl lvl-'+esc(rec.level||'UNKNOWN')+'">'+(rec.safe?'SAFE LEADER':'CAUTION')+'</span></h3><div style="color:#dce7f3">'+esc(rec.summary||'')+'</div></div>';
+  h+='<div class="card" style="border-color:rgba(255,77,109,.55);margin-bottom:0"><h3><span>Highest Risk Warning</span><span class="lvl lvl-CRITICAL">TRAP ALERT</span></h3><div style="color:#dce7f3">'+esc(warn.summary||'')+'</div></div>';
+  h+='</div>';
+  h+='<div class="card"><h2><span>Multi-Pool Side-by-Side Comparison Matrix ('+j.count+' tokens)</span><span class="badge attr">Data by CoinGecko API</span></h2>';
+  h+='<div style="overflow-x:auto"><table><thead><tr><th>Rank</th><th>Token</th><th>Risk</th><th>Anomaly</th><th>Paper Liq</th><th>Paper/Real</th><th>Exit Status</th><th>Worst Slip</th><th>Max Safe Exit</th><th>Top Flags</th><th>Inspect</th></tr></thead><tbody>';
+  (j.matrix||[]).forEach(function(r){
+    const ratio=r.paperVsRealRatio!=null?Number(r.paperVsRealRatio):null;
+    h+='<tr><td><b>#'+r.rank+'</b></td>';
+    h+='<td><b>'+esc(r.name||r.mint.slice(0,8))+'</b><div style="font-size:11px;color:#88a0b8">'+esc(r.mint.slice(0,6)+'...'+r.mint.slice(-4))+'</div></td>';
+    h+='<td><span class="lvl lvl-'+esc(r.level||'UNKNOWN')+'">'+esc(r.level||'UNKNOWN')+' ('+(r.riskScore!=null?r.riskScore:'n/a')+')</span></td>';
+    h+='<td>'+(r.anomalyScore!=null?r.anomalyScore+'/100':'n/a')+'</td>';
+    h+='<td>'+esc(fmtUsd(r.liquidityUsd))+'</td>';
+    h+='<td style="color:'+(ratio&&ratio>=2?'#ff4d6d':'#2ee59d')+';font-weight:700">'+(ratio!=null?ratio.toFixed(2)+'x':'n/a')+'</td>';
+    h+='<td>'+esc(r.exitStatus||'n/a')+'</td>';
+    h+='<td style="color:'+(r.worstSlippagePct>15?'#ff4d6d':'#dce7f3')+'">'+(r.worstSlippagePct!=null?Number(r.worstSlippagePct).toFixed(1)+'%':'n/a')+'</td>';
+    h+='<td style="color:'+(r.maxSafeExitUsd===0?'#ff4d6d':'#2ee59d')+';font-weight:700">'+esc(r.maxSafeExitUsd!=null?fmtUsd(r.maxSafeExitUsd):'n/a')+'</td>';
+    h+='<td>'+esc((r.topFlags||[]).join(', ')||'none')+'</td>';
+    h+='<td><button type="button" class="row-analyze" data-mint="'+esc(r.mint)+'">Deep Dive</button></td></tr>';
+  });
+  h+='</tbody></table></div></div>'+renderMcpCard();
+  vis.innerHTML=h;bindCopyButtons(vis);
+  vis.querySelectorAll('.row-analyze').forEach(function(b){
+    b.onclick=function(){const m=b.getAttribute('data-mint');q.value=m;run('/analyze?q='+encodeURIComponent(m))};
+  });
+}
+
+function render402View(j,payHdr){
+  const acc=(j.accepts&&j.accepts[0])||{};
+  const rawJson=JSON.stringify(j,null,2);
+  let h='<div class="card" style="border-color:rgba(78,168,222,.6)"><h2><span>HTTP 402 Payment Required — Solana USDC (x402 v2)</span><span class="badge btn-x402">x402Version: '+esc(j.x402Version||2)+'</span></h2>';
+  h+='<div style="color:#b8d0e8;margin-bottom:10px">Unpaid requests to <code>/premium/analyze</code> receive a standard machine-payable x402 v2 Solana USDC challenge. Autonomous agents settle natively on Solana without API keys or subscriptions.</div>';
+  h+='<div class="kpis">';
+  h+='<div class="kpi"><div class="k">Network (CAIP-2)</div><div class="v" style="font-size:12px">'+esc(acc.network||'')+'</div></div>';
+  h+='<div class="kpi"><div class="k">USDC Amount</div><div class="v" style="color:#2ee59d">$'+(Number(acc.amount||0)/1e6).toFixed(2)+' USDC</div></div>';
+  h+='<div class="kpi"><div class="k">SPL Asset</div><div class="v" style="font-size:11.5px">'+esc((acc.asset||'').slice(0,8)+'...')+'</div></div>';
+  h+='<div class="kpi"><div class="k">Recipient (payTo)</div><div class="v" style="font-size:11.5px">'+esc((acc.payTo||'').slice(0,8)+'...')+'</div></div>';
+  h+='</div>';
+  if(payHdr)h+='<div style="margin-top:10px;font-size:11.5px;color:#88a0b8">Header <code>PAYMENT-REQUIRED</code> (base64, '+payHdr.length+' chars) <button type="button" data-copy="'+esc(payHdr)+'" style="padding:2px 8px;font-size:11px;margin-left:6px">Copy Header</button></div>';
+  h+='<div style="margin-top:10px"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px"><span style="font-size:12px;color:#88a0b8">Decoded x402 v2 Challenge Payload</span><button type="button" data-copy="'+esc(rawJson)+'">Copy 402 JSON</button></div><div class="codebox">'+esc(rawJson)+'</div></div></div>'+renderMcpCard();
+  vis.innerHTML=h;bindCopyButtons(vis);
+}
+
+function renderPicks(rs){
+  const box=document.getElementById('picks');box.textContent='';
+  rs.slice(0,6).forEach(function(x){
+    const b=document.createElement('button');b.type='button';b.className='pick';
+    b.textContent=x.name+' ['+x.riskScore+']';
+    b.onclick=function(){q.value=x.mint;run('/analyze?q='+encodeURIComponent(x.mint))};
+    box.appendChild(b);
+  });
+}
+
+async function run(path,headers){
+  const u=withDemo(path);
+  statusPill.textContent='Fetching '+u+' ...';
+  out.textContent='Running '+u+' ...';
+  try{
+    const r=await fetch(u,{headers:headers||{}});
+    const t=await r.text();
+    let j;try{j=JSON.parse(t)}catch(e){}
+    const s=j&&typeof j.markdown==='string'?j.markdown+'\\n\\n--- JSON ---\\n'+JSON.stringify(Object.assign({},j,{markdown:undefined}),null,2):(j?JSON.stringify(j,null,2):t);
+    out.textContent='HTTP '+r.status+'\\n'+s;
+    statusPill.textContent='HTTP '+r.status+' · '+u+' · Data by CoinGecko API';
+    if(r.status===402&&j){render402View(j,r.headers.get('PAYMENT-REQUIRED')||'')}
+    else if(j&&Array.isArray(j.results)){renderPicks(j.results);renderScanView(j)}
+    else if(j&&Array.isArray(j.matrix)){renderCompareView(j)}
+    else if(j&&j.mint){renderAnalyzeView(j)}
+    else{vis.innerHTML='<div class="card"><h3>HTTP '+r.status+'</h3><div class="codebox">'+esc(s)+'</div></div>'+renderMcpCard();bindCopyButtons(vis)}
+  }catch(e){
+    statusPill.textContent='Request error';
+    out.textContent='Error: '+e.message;
+    vis.innerHTML='<div class="card" style="border-color:#ff4d6d"><h3>Request Error</h3><div>'+esc(e.message)+'</div></div>';
+  }
+}
+
+document.getElementById('fillRug').onclick=function(){q.value='${FIXTURE_MINTS.rug}';demo.checked=true;run('/analyze?q=${FIXTURE_MINTS.rug}')};
+document.getElementById('fillWash').onclick=function(){q.value='${FIXTURE_MINTS.wash}';demo.checked=true;run('/analyze?q=${FIXTURE_MINTS.wash}')};
+document.getElementById('fillOk').onclick=function(){q.value='${FIXTURE_MINTS.solid}';demo.checked=true;run('/analyze?q=${FIXTURE_MINTS.solid}')};
+document.getElementById('btnLiveScan').onclick=function(){demo.checked=false;run('/scan?limit=10')};
+document.getElementById('btnDemoCompare').onclick=function(){demo.checked=true;const qs='${FIXTURE_MINTS.solid},${FIXTURE_MINTS.wash},${FIXTURE_MINTS.rug}';q.value=qs;run('/compare?q='+encodeURIComponent(qs))};
+document.getElementById('btnInspect402').onclick=function(){demo.checked=true;dev.checked=false;q.value='${FIXTURE_MINTS.rug}';run('/premium/analyze?q=${FIXTURE_MINTS.rug}')};
 document.getElementById('scan').onclick=function(){run('/scan?limit=10')};
 document.getElementById('analyze').onclick=function(){run('/analyze?q='+encodeURIComponent(q.value.trim()))};
-document.getElementById('premium').onclick=function(){run('/premium/analyze?q='+encodeURIComponent(q.value.trim()),document.getElementById('dev').checked?{'x-payment':'dev-paid'}:{})};
+document.getElementById('compareBtn').onclick=function(){run('/compare?q='+encodeURIComponent(q.value.trim()))};
+document.getElementById('premium').onclick=function(){run('/premium/analyze?q='+encodeURIComponent(q.value.trim()),dev.checked?{'x-payment':'dev-paid'}:{})};
 </script></body></html>`;
 
 function json(code: number, body: unknown): Response {
@@ -95,6 +520,12 @@ export async function handleWeb(req: Request, o: ServerOpts): Promise<Response> 
       const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="6" fill="#0b0f14"/><path d="M8 22l5-6 4 3 7-9" fill="none" stroke="#3ddc97" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
       return new Response(svg, { status: 200, headers: { "content-type": "image/svg+xml", "cache-control": "public, max-age=86400", ...CORS } });
     }
+    if (req.method === "GET" && u.pathname === "/llms.txt") {
+      return new Response(buildLlmsTxt(u.origin, o.x402.payTo, o.x402.priceUsdc), {
+        status: 200,
+        headers: { "content-type": "text/plain; charset=utf-8", ...CORS },
+      });
+    }
     if (req.method === "GET" && u.pathname === "/openapi.json") {
       const q = (name: string, d: string) => ({ name, in: "query", required: false, description: d, schema: { type: "string" } });
       const ok = { "200": { description: "OK", content: { "application/json": { schema: { type: "object", properties: { attribution: { type: "string" } } } } } } };
@@ -102,14 +533,66 @@ export async function handleWeb(req: Request, o: ServerOpts): Promise<Response> 
         openapi: "3.1.0",
         info: {
           title: "CoinGecko Long-Tail Sentinel",
-          version: "0.2.0",
+          version: VERSION,
           description: ATTRIBUTION,
           contact: { email: "xgbtxy@users.noreply.github.com" },
         },
         servers: [{ url: u.origin }],
         paths: {
           "/scan": { get: { summary: "Scan new/trending Solana pools and score risk", security: [], parameters: [q("limit", "max results"), q("demo", "1 = offline fixtures")], responses: ok } },
-          "/analyze": { get: { summary: "Analyze a Solana token mint or query", security: [], parameters: [{ ...q("q", "Solana token mint or query"), required: true }, q("demo", "1 = offline fixtures")], responses: ok } },
+          "/analyze": { get: { summary: "Analyze a Solana token mint or query with 3-tier Jupiter exit-liquidity simulation", security: [], parameters: [{ ...q("q", "Solana token mint or query"), required: true }, q("demo", "1 = offline fixtures")], responses: ok } },
+          "/compare": {
+            get: {
+              summary: "Compare 2-5 Solana tokens side-by-side by structural safety and real Jupiter USDC exit liquidity",
+              security: [],
+              parameters: [
+                { ...q("q", "Comma-separated Solana token mints or search queries (2-5 items)"), required: true },
+                q("demo", "1 = offline fixtures"),
+              ],
+              responses: {
+                "200": {
+                  description: "Side-by-side comparison matrix ranked by safety and real exit liquidity",
+                  content: {
+                    "application/json": {
+                      schema: {
+                        type: "object",
+                        properties: {
+                          attribution: { type: "string" },
+                          generatedAt: { type: "string" },
+                          count: { type: "integer" },
+                          matrix: {
+                            type: "array",
+                            items: {
+                              type: "object",
+                              properties: {
+                                rank: { type: "integer" },
+                                mint: { type: "string" },
+                                name: { type: ["string", "null"] },
+                                riskScore: { type: ["number", "null"] },
+                                level: { type: ["string", "null"] },
+                                anomalyScore: { type: ["number", "null"] },
+                                liquidityUsd: { type: ["number", "null"] },
+                                exitStatus: { type: ["string", "null"] },
+                                worstSlippagePct: { type: ["number", "null"] },
+                                maxSafeExitUsd: { type: ["number", "null"] },
+                                paperVsRealRatio: { type: ["number", "null"] },
+                                topFlags: { type: "array", items: { type: "string" } },
+                              },
+                            },
+                          },
+                          recommendedPick: { type: "object" },
+                          highestRiskWarning: { type: "object" },
+                          markdown: { type: "string" },
+                        },
+                        required: ["attribution", "count", "matrix", "recommendedPick", "highestRiskWarning"],
+                      },
+                    },
+                  },
+                },
+                "400": { description: "Invalid query parameter q (must provide 2-5 targets)" },
+              },
+            },
+          },
           "/premium/analyze": {
             get: {
               summary: "Premium analysis, paid via x402 v2 (USDC on Solana)",
@@ -117,7 +600,7 @@ export async function handleWeb(req: Request, o: ServerOpts): Promise<Response> 
               parameters: [{ ...q("q", "Solana token mint or query"), required: true }, q("demo", "1 = offline fixtures")],
               responses: {
                 "200": {
-                  description: "Full due-diligence dossier with exit-liquidity simulation and Memo v2 attestation",
+                  description: "Full due-diligence dossier with 3-tier exit-liquidity simulation and Memo v2 attestation",
                   content: {
                     "application/json": {
                       schema: {
@@ -146,17 +629,26 @@ export async function handleWeb(req: Request, o: ServerOpts): Promise<Response> 
         "x-attribution": ATTRIBUTION,
       });
     }
-    if (u.pathname === "/health") return json(200, { ok: true, attribution: ATTRIBUTION });
+    if (u.pathname === "/health") return json(200, { ok: true, version: VERSION, attribution: ATTRIBUTION });
     if (u.pathname === "/.well-known/x402") {
       return json(200, {
         x402Version: 2,
         service: "coingecko-longtail-agent",
+        version: VERSION,
         attribution: ATTRIBUTION,
         network: SOLANA_MAINNET,
         asset: SOLANA_USDC_MINT,
         payTo: o.x402.payTo || null,
         priceUsdc: String(o.x402.priceUsdc),
-        endpoints: { freeScan: "/scan", freeAnalyze: "/analyze?q=<mint>", premiumDossier: "/premium/analyze?q=<mint>", mcp: "/mcp" },
+        endpoints: {
+          freeScan: "/scan",
+          freeAnalyze: "/analyze?q=<mint>",
+          freeCompare: "/compare?q=<mint1>,<mint2>",
+          premiumDossier: "/premium/analyze?q=<mint>",
+          mcp: "/mcp",
+          openapi: "/openapi.json",
+          llmsTxt: "/llms.txt",
+        },
       });
     }
     if (req.method === "GET" && u.pathname === "/analyze") {
@@ -167,6 +659,17 @@ export async function handleWeb(req: Request, o: ServerOpts): Promise<Response> 
         o.demoSentinel ? () => o.demoSentinel!.analyze(q, "free") : undefined,
       );
       return json(200, { ...freeView(d), ...(d.fallbackNotice ? { fallbackNotice: d.fallbackNotice } : {}) });
+    }
+    if (req.method === "GET" && u.pathname === "/compare") {
+      const raw = u.searchParams.get("q") ?? "";
+      const targets = [...new Set(raw.split(",").map((s) => s.trim()).filter(Boolean))];
+      if (targets.length < 2 || targets.length > 5) {
+        return json(400, { error: "q must contain 2 to 5 comma-separated token mints or queries" });
+      }
+      return json(200, await withRateLimitFallback(
+        () => sentinel.compare(targets),
+        o.demoSentinel ? () => o.demoSentinel!.compare(targets) : undefined,
+      ));
     }
     if (req.method === "GET" && u.pathname === "/scan") {
       const lim = Number(u.searchParams.get("limit") ?? 10);
@@ -192,10 +695,22 @@ export async function handleWeb(req: Request, o: ServerOpts): Promise<Response> 
     if (req.method === "POST" && u.pathname === "/mcp") {
       const m = JSON.parse((await req.text()) || "{}");
       const reply = (result: unknown) => json(200, { jsonrpc: "2.0", id: m.id ?? null, result });
-      if (m.method === "initialize") return reply({ protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "coingecko-longtail-agent", version: "0.2.0" } });
+      if (m.method === "initialize") return reply({ protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "coingecko-longtail-agent", version: VERSION } });
       if (m.method === "tools/list") return reply({ tools: TOOLS });
       if (m.method === "tools/call") {
         const a = m.params?.arguments ?? {};
+        if (m.params?.name === "compare_longtail_tokens") {
+          const rawTargets: string[] = Array.isArray(a.targets) ? a.targets.map(String) : typeof a.targets === "string" ? a.targets.split(",") : [];
+          const targets = [...new Set<string>(rawTargets.map((t) => t.trim()).filter(Boolean))];
+          if (targets.length < 2 || targets.length > 5) {
+            return json(200, { jsonrpc: "2.0", id: m.id ?? null, error: { code: -32602, message: "targets must contain 2 to 5 distinct token mints or queries" } });
+          }
+          const out = await withRateLimitFallback(
+            () => sentinel.compare(targets),
+            o.demoSentinel ? () => o.demoSentinel!.compare(targets) : undefined,
+          );
+          return reply({ content: [{ type: "text", text: JSON.stringify(out) }] });
+        }
         const out = m.params?.name === "scan_longtail"
           ? await withRateLimitFallback(() => sentinel.scan(Number(a.limit ?? 10)), o.demoSentinel ? () => o.demoSentinel!.scan(Number(a.limit ?? 10)) : undefined)
           : m.params?.name === "analyze_token"

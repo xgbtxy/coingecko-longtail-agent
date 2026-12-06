@@ -1,6 +1,6 @@
 {
   "name": "coingecko-longtail-agent",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Solana Long-Tail Alpha & Risk Sentinel - Data by CoinGecko API",
   "type": "module",
   "private": true,

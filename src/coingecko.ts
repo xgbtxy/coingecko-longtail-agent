@@ -47,7 +47,7 @@ export class CoinGeckoClient {
     this.customBase = Boolean(cfg.baseUrl);
     this.ttlMs = cfg.cacheTtlMs ?? 0;
     this.base = cfg.baseUrl ?? (pro ? "https://pro-api.coingecko.com/api/v3/onchain" : "https://api.coingecko.com/api/v3/onchain");
-    if (!cfg.baseUrl) this.headers["user-agent"] = "coingecko-longtail-agent/0.1";
+    if (!cfg.baseUrl) this.headers["user-agent"] = "coingecko-longtail-agent/0.3.0";
     if (cfg.apiKey) this.headers[pro ? "x-cg-pro-api-key" : "x-cg-demo-api-key"] = cfg.apiKey;
   }
   private async get(path: string): Promise<any> {

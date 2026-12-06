@@ -177,13 +177,22 @@ describe("http server", () => {
       expect((await (await fetch(`${b}/health`)).json()).attribution).toBe(ATTRIBUTION);
     });
   });
-  it("mcp tools/list and tools/call", async () => {
+  it("mcp initialize, tools/list and tools/call (including compare_longtail_tokens)", async () => {
     await withServer({ payTo: "", priceUsdc: 0.02 }, async (b) => {
       const post = (body: unknown) => fetch(`${b}/mcp`, { method: "POST", body: JSON.stringify(body) }).then((r) => r.json());
-      expect((await post({ jsonrpc: "2.0", id: 1, method: "tools/list" })).result.tools).toHaveLength(2);
+      const init = await post({ jsonrpc: "2.0", id: 0, method: "initialize" });
+      expect(init.result.serverInfo.version).toBe("0.3.0");
+      const tools = (await post({ jsonrpc: "2.0", id: 1, method: "tools/list" })).result.tools;
+      expect(tools).toHaveLength(3);
+      expect(tools.map((t: { name: string }) => t.name)).toEqual(["analyze_token", "scan_longtail", "compare_longtail_tokens"]);
       const c = await post({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "analyze_token", arguments: { target: FIXTURE_MINTS.solid } } });
       expect(c.result.content[0].text).toContain("Data by CoinGecko API");
-      expect((await post({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "bad" } })).error.code).toBe(-32602);
+      const cmp = await post({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "compare_longtail_tokens", arguments: { targets: [FIXTURE_MINTS.rug, FIXTURE_MINTS.solid] } } });
+      const cmpJson = JSON.parse(cmp.result.content[0].text);
+      expect(cmpJson.attribution).toBe(ATTRIBUTION);
+      expect(cmpJson.matrix[0].mint).toBe(FIXTURE_MINTS.solid);
+      expect((await post({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "compare_longtail_tokens", arguments: { targets: [FIXTURE_MINTS.rug] } } })).error.code).toBe(-32602);
+      expect((await post({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "bad" } })).error.code).toBe(-32602);
     });
   });
 });
@@ -195,28 +204,38 @@ import { JUPITER_FIXTURE_TABLE } from "../src/fixtures.js";
 const mkJ = () => new Sentinel({ cg: new CoinGeckoClient({ fetchFn: fixtureFetch }), rpc: new SolanaRpc(undefined, fixtureFetch), jupiter: new JupiterClient({ fetchFn: jupiterFixtureFetch(JUPITER_FIXTURE_TABLE) }), now: () => new Date("2026-12-05T00:00:00Z") });
 
 describe("jupiter exit liquidity", () => {
-  it("healthy token has low slippage and no exit flag", async () => {
+  it("healthy token has low slippage across all 3 tiers ($500/$2.5K/$10K) and maxSafeExitUsd = 10000", async () => {
     const d = await mkJ().analyze(FIXTURE_MINTS.solid);
     expect(d.exitLiquidity?.status).toBe("ok");
+    expect(d.exitLiquidity!.probes.map((p) => p.sellUsd)).toEqual([500, 2500, 10000]);
     expect(d.exitLiquidity!.worstSlippagePct!).toBeLessThan(15);
+    expect(d.exitLiquidity!.maxSafeExitUsd).toBe(10000);
+    expect(d.exitLiquidity!.paperVsRealRatio).toBeCloseTo(1, 1);
     expect(d.risk!.flags.map((f) => f.code)).not.toContain("EXIT_SLIPPAGE");
     expect(d.markdown).toContain("Real exit liquidity");
+    expect(d.markdown).toContain("$10,000");
   });
-  it("thin real depth (paper liquidity) raises EXIT_SLIPPAGE", async () => {
+  it("thin real depth (paper liquidity) raises EXIT_SLIPPAGE, computes paperVsRealRatio & maxSafeExitUsd", async () => {
     const d = await mkJ().analyze(FIXTURE_MINTS.wash);
     expect(d.exitLiquidity?.status).toBe("illiquid");
-    expect(d.exitLiquidity!.probes).toHaveLength(2);
+    expect(d.exitLiquidity!.probes).toHaveLength(3);
+    expect(d.exitLiquidity!.maxSafeExitUsd).toBe(500); // $500 is 11.1% (<=15%), $2.5K is 38.5%, $10K is 71.4%
+    expect(d.exitLiquidity!.paperVsRealRatio).toBeCloseTo(7.5, 1); // $60k paper vs $8k executable depth
     expect(d.risk!.flags.map((f) => f.code)).toContain("EXIT_SLIPPAGE");
+    const rug = await mkJ().analyze(FIXTURE_MINTS.rug);
+    expect(rug.exitLiquidity!.maxSafeExitUsd).toBe(0); // even $500 loses 23.8%
   });
-  it("no route yields NO_EXIT_ROUTE flag", () => {
+  it("no route yields NO_EXIT_ROUTE flag and maxSafeExitUsd = 0", () => {
     const x = summarizeExit([{ sellUsd: 500, route: false, outUsd: null, slippagePct: null, priceImpactPct: null, error: "HTTP 400" }]);
     expect(x.status).toBe("no_route");
+    expect(x.maxSafeExitUsd).toBe(0);
     expect(exitFlag(x)?.code).toBe("NO_EXIT_ROUTE");
   });
-  it("timeouts/failures never throw and add no flag", async () => {
+  it("timeouts/failures never throw, set maxSafeExitUsd = null, and add no flag", async () => {
     const j = new JupiterClient({ fetchFn: (async () => { throw new Error("timeout"); }) as typeof fetch });
     const x = await j.simulateExit(FIXTURE_MINTS.solid, 6, 0.42);
     expect(x.status).toBe("unavailable");
+    expect(x.maxSafeExitUsd).toBeNull();
     expect(exitFlag(x)).toBeNull();
     const s = new Sentinel({ cg: new CoinGeckoClient({ fetchFn: fixtureFetch }), rpc: new SolanaRpc(undefined, fixtureFetch), jupiter: j });
     expect((await s.analyze(FIXTURE_MINTS.solid)).risk).not.toBeNull();
@@ -257,7 +276,8 @@ describe("agent terminal UI", () => {
       const html = await res.text();
       expect(html.split("Data by CoinGecko API").length - 1).toBeGreaterThanOrEqual(3);
       expect(html).toContain("<footer>Data by CoinGecko API");
-      expect(html).not.toMatch(/https?:\/\/(?!127)/);
+      expect(html).not.toMatch(/<(?:script|link|img)\b[^>]*\b(?:src|href)\s*=\s*["']https?:\/\//i);
+    expect(html).toContain("https://glama.ai/mcp/connectors/io.github.xgbtxy/coingecko-longtail-agent");
     } finally { app.close(); }
   });
   it("handleWeb serves /.well-known/x402 and supports ?demo=1 fallback", async () => {
@@ -355,10 +375,112 @@ describe("live scan -> analyze continuity", () => {
     const d = await mkLive().analyze(MINT);
     expect(d.risk).not.toBeNull();
   });
-  it("GET / html renders picks quick buttons", async () => {
+  it("GET / html renders picks quick buttons, v0.3.0 visual terminal, SVG chart, and compare controls", async () => {
     const html = await (await handleWeb(new Request("https://w.test/"), { sentinel: mk(), x402: { payTo: "", priceUsdc: 0.02 } })).text();
     expect(html).toContain('id="picks"');
     expect(html).toContain("renderPicks");
     expect(html).toContain("slice(0,6)");
+    expect(html).toContain("Scan Live Solana Pools");
+    expect(html).toContain("Demo: RUGGY vs SOLID Compare");
+    expect(html).toContain("Inspect x402 402 Challenge");
+    expect(html).toContain("buildSlippageSvg");
+    expect(html).toContain("Compare Selected");
+    expect(html).toContain("Copy Memo v2 JSON");
+    expect(html).toContain("Copy MCP Config");
+    expect(html).toContain("Raw JSON + Markdown");
+    expect(html).not.toMatch(/<(?:script|link|img)\b[^>]*\b(?:src|href)\s*=\s*["']https?:\/\//i);
+    expect(html).toContain("https://glama.ai/mcp/connectors/io.github.xgbtxy/coingecko-longtail-agent");
+    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+    expect(scriptMatch).not.toBeNull();
+    // Compile-check inline browser JS to guarantee zero syntax/escaping errors
+    expect(() => new Function(scriptMatch![1])).not.toThrow();
+  });
+});
+
+describe("v0.3.0 compare matrix, /compare route, /llms.txt, and x402scan openapi", () => {
+  it("Sentinel.compare ranks solid > wash > rug and flags unsafe cohorts", async () => {
+    const c = await mkJ().compare([FIXTURE_MINTS.rug, FIXTURE_MINTS.wash, FIXTURE_MINTS.solid]);
+    expect(c.attribution).toBe(ATTRIBUTION);
+    expect(c.count).toBe(3);
+    expect(c.matrix.map((r) => r.mint)).toEqual([FIXTURE_MINTS.solid, FIXTURE_MINTS.wash, FIXTURE_MINTS.rug]);
+    expect(c.matrix[0].rank).toBe(1);
+    expect(c.matrix[0].maxSafeExitUsd).toBe(10000);
+    expect(c.matrix[1].maxSafeExitUsd).toBe(500);
+    expect(c.matrix[1].paperVsRealRatio).toBeCloseTo(7.5, 1);
+    expect(c.matrix[2].maxSafeExitUsd).toBe(0);
+    expect(c.recommendedPick.safe).toBe(true);
+    expect(c.recommendedPick.mint).toBe(FIXTURE_MINTS.solid);
+    expect(c.highestRiskWarning.mint).toBe(FIXTURE_MINTS.rug);
+    expect(c.markdown).toContain("Data by CoinGecko API");
+
+    const unsafeOnly = await mkJ().compare([FIXTURE_MINTS.rug, FIXTURE_MINTS.wash]);
+    expect(unsafeOnly.recommendedPick.safe).toBe(false);
+    expect(unsafeOnly.recommendedPick.summary).toContain("NO SAFE PICK");
+
+    await expect(mkJ().compare([FIXTURE_MINTS.solid])).rejects.toThrow(/2 and 5/);
+    await expect(mkJ().compare(["a", "b", "c", "d", "e", "f"])).rejects.toThrow(/2 and 5/);
+  });
+
+  it("GET /compare validates q and supports ?demo=1", async () => {
+    const opts = { sentinel: mk(), demoSentinel: mkJ(), x402: { payTo: "", priceUsdc: 0.02 } };
+    const bad1 = await handleWeb(new Request(`https://w.test/compare?q=${FIXTURE_MINTS.solid}`), opts);
+    expect(bad1.status).toBe(400);
+    const bad6 = await handleWeb(new Request("https://w.test/compare?q=a,b,c,d,e,f"), opts);
+    expect(bad6.status).toBe(400);
+
+    const ok = await handleWeb(new Request(`https://w.test/compare?q=${FIXTURE_MINTS.rug},${FIXTURE_MINTS.solid}&demo=1`), opts);
+    expect(ok.status).toBe(200);
+    const body: any = await ok.json();
+    expect(body.attribution).toBe(ATTRIBUTION);
+    expect(body.count).toBe(2);
+    expect(body.matrix[0].mint).toBe(FIXTURE_MINTS.solid);
+    expect(body.matrix[0].maxSafeExitUsd).toBe(10000);
+    expect(body.matrix[1].mint).toBe(FIXTURE_MINTS.rug);
+    expect(body.recommendedPick.safe).toBe(true);
+  });
+
+  it("GET /llms.txt documents endpoints, MCP tools, x402 Solana USDC, and attribution", async () => {
+    const r = await handleWeb(new Request("https://w.test/llms.txt"), {
+      sentinel: mk(), x402: { payTo: "BZzBzvG71psSKW9GHovEQvdhoF6hRNVJe6yWEyjYP1k3", priceUsdc: 0.02 },
+    });
+    expect(r.status).toBe(200);
+    expect(r.headers.get("content-type")).toContain("text/plain");
+    const txt = await r.text();
+    expect(txt).toContain("v0.3.0");
+    expect(txt).toContain("Data by CoinGecko API");
+    expect(txt).toContain("/compare?q=");
+    expect(txt).toContain("compare_longtail_tokens");
+    expect(txt).toContain(SOLANA_MAINNET);
+    expect(txt).toContain(SOLANA_USDC_MINT);
+  });
+
+  it("GET /openapi.json & /.well-known/x402 reflect v0.3.0 and x402scan compliance", async () => {
+    const opts = { sentinel: mk(), x402: { payTo: "BZzBzvG71psSKW9GHovEQvdhoF6hRNVJe6yWEyjYP1k3", priceUsdc: 0.02 } };
+    const oa: any = await (await handleWeb(new Request("https://w.test/openapi.json"), opts)).json();
+    expect(oa.info.version).toBe("0.3.0");
+    expect(oa.paths["/compare"].get.security).toEqual([]);
+    expect(oa.paths["/compare"].get.responses["200"].content["application/json"].schema.required).toEqual(
+      expect.arrayContaining(["attribution", "count", "matrix", "recommendedPick", "highestRiskWarning"]),
+    );
+    expect(oa.paths["/premium/analyze"].get["x-payment-info"].price.amount).toBe("0.020000");
+
+    const wk: any = await (await handleWeb(new Request("https://w.test/.well-known/x402"), opts)).json();
+    expect(wk.version).toBe("0.3.0");
+    expect(wk.endpoints.freeCompare).toContain("/compare");
+    expect(wk.endpoints.llmsTxt).toBe("/llms.txt");
+  });
+
+  it("GET /analyze?demo=1 exposes 3-tier exit probes, paperVsRealRatio, and Memo v2 attestation for visual UI", async () => {
+    const opts = { sentinel: mk(), demoSentinel: mkJ(), x402: { payTo: "", priceUsdc: 0.02 } };
+    const r = await handleWeb(new Request(`https://w.test/analyze?q=${FIXTURE_MINTS.wash}&demo=1`), opts);
+    expect(r.status).toBe(200);
+    const j: any = await r.json();
+    expect(j.mode).toBe("free");
+    expect(j.markdown).toBeUndefined();
+    expect(j.maxSafeExitUsd).toBe(500);
+    expect(j.paperVsRealRatio).toBeCloseTo(7.5, 1);
+    expect(j.exitLiquidity.probes).toHaveLength(3);
+    expect(j.attestation.instruction.programId).toBe(MEMO_PROGRAM_ID);
+    expect(j.attestation.instruction.keys).toEqual([]);
   });
 });

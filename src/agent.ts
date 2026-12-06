@@ -1,4 +1,4 @@
-import { ATTRIBUTION, type ExitLiquidity, type Dossier, type MintInfo, type Pool, type RiskReport } from "./types.js";
+import { ATTRIBUTION, type CompareEntry, type CompareResult, type ExitLiquidity, type Dossier, type MintInfo, type Pool, type RiskReport } from "./types.js";
 import { CoinGeckoClient } from "./coingecko.js";
 import { SolanaRpc, isSolanaAddress } from "./solana.js";
 import { scoreRisk } from "./risk.js";
@@ -36,8 +36,10 @@ export function renderMarkdown(d: Omit<Dossier, "markdown">): string {
   }
   if (d.exitLiquidity) {
     const x = d.exitLiquidity;
-    L.push("## Real exit liquidity (Jupiter quote simulation)", `- Status: ${x.status}${x.worstSlippagePct !== null ? ` | worst slippage ${x.worstSlippagePct.toFixed(1)}%` : ""}`);
-    for (const p of x.probes) L.push(p.route ? `- Sell $${p.sellUsd} -> $${p.outUsd?.toFixed(2)} USDC (slippage ${p.slippagePct?.toFixed(2)}%)` : `- Sell $${p.sellUsd}: no quote (${p.error ?? "no route"})`);
+    const safeStr = x.maxSafeExitUsd !== null ? ` | max safe exit (<=15%): $${x.maxSafeExitUsd.toLocaleString("en-US")}` : "";
+    const ratioStr = x.paperVsRealRatio != null ? ` | paper/real depth: ${x.paperVsRealRatio.toFixed(2)}x` : "";
+    L.push("## Real exit liquidity (Jupiter quote simulation)", `- Status: ${x.status}${x.worstSlippagePct !== null ? ` | worst slippage ${x.worstSlippagePct.toFixed(1)}%` : ""}${safeStr}${ratioStr}`);
+    for (const p of x.probes) L.push(p.route ? `- Sell $${p.sellUsd.toLocaleString("en-US")} -> $${p.outUsd?.toFixed(2)} USDC (slippage ${p.slippagePct?.toFixed(2)}%)` : `- Sell $${p.sellUsd.toLocaleString("en-US")}: no quote (${p.error ?? "no route"})`);
     L.push("");
   }
   if (d.risk) {
@@ -116,7 +118,7 @@ export class Sentinel {
     let risk = pool ? scoreRisk(pool, mintInfo, Date.parse(generatedAt)) : null;
     let exitLiquidity: ExitLiquidity | null = null;
     if (pool && risk && this.deps.jupiter) {
-      try { exitLiquidity = await this.deps.jupiter.simulateExit(mint, mintInfo?.decimals ?? 6, pool.priceUsd); } catch { exitLiquidity = null; }
+      try { exitLiquidity = await this.deps.jupiter.simulateExit(mint, mintInfo?.decimals ?? 6, pool.priceUsd, pool.liquidityUsd); } catch { exitLiquidity = null; }
       const f = exitFlag(exitLiquidity);
       if (f) {
         const flags = [...risk.flags, f];
@@ -151,6 +153,120 @@ export class Sentinel {
     }).sort((a, b) => b.opportunity - a.opportunity).slice(0, limit);
     return { attribution: ATTRIBUTION, generatedAt: new Date(now).toISOString(), count: rows.length, results: rows };
   }
+
+  /** Compare 2-5 tokens side-by-side ranked by structural safety and real executable USDC liquidity. */
+  async compare(targets: string[]): Promise<CompareResult> {
+    const cleaned = [...new Set(targets.map((t) => t.trim()).filter(Boolean))];
+    if (cleaned.length < 2 || cleaned.length > 5) {
+      throw new Error("compare requires between 2 and 5 distinct token mints or queries");
+    }
+    const items = await Promise.all(cleaned.map(async (query) => {
+      const d = await this.analyze(query, "free");
+      const raw: Omit<CompareEntry, "rank"> = {
+        query,
+        mint: d.mint,
+        name: d.pool?.name ?? null,
+        priceUsd: d.pool?.priceUsd ?? null,
+        liquidityUsd: d.pool?.liquidityUsd ?? null,
+        volume24hUsd: d.pool?.volume24hUsd ?? null,
+        riskScore: d.risk?.score ?? null,
+        level: d.risk?.level ?? null,
+        anomalyScore: d.risk?.anomalyScore ?? null,
+        exitStatus: d.exitLiquidity?.status ?? null,
+        worstSlippagePct: d.exitLiquidity?.worstSlippagePct != null ? Math.round(d.exitLiquidity.worstSlippagePct * 100) / 100 : null,
+        maxSafeExitUsd: d.exitLiquidity?.maxSafeExitUsd ?? null,
+        paperVsRealRatio: d.exitLiquidity?.paperVsRealRatio ?? null,
+        topFlags: (d.risk?.flags ?? []).slice(0, 4).map((f) => f.code),
+        verdict: d.verdict,
+        decisionDigest: d.attestation?.decisionDigest ?? null,
+      };
+      return raw;
+    }));
+
+    const matrix: CompareEntry[] = [...items]
+      .sort((a, b) => {
+        const diff = compositeSafetyScore(b) - compositeSafetyScore(a);
+        return diff !== 0 ? diff : a.mint.localeCompare(b.mint);
+      })
+      .map((row, idx) => ({ rank: idx + 1, ...row }));
+
+    const best = matrix[0];
+    const safe = (best.level === "LOW" || best.level === "MEDIUM")
+      && best.exitStatus !== "no_route"
+      && (best.maxSafeExitUsd === null || best.maxSafeExitUsd >= 500);
+    const bestSafeExit = best.maxSafeExitUsd !== null ? "$" + best.maxSafeExitUsd.toLocaleString("en-US") : "n/a";
+    const bestSlip = best.worstSlippagePct !== null ? `, worst slippage ${best.worstSlippagePct.toFixed(1)}%` : "";
+    const recommendedPick: CompareResult["recommendedPick"] = {
+      mint: best.mint,
+      name: best.name,
+      level: best.level,
+      riskScore: best.riskScore,
+      maxSafeExitUsd: best.maxSafeExitUsd,
+      safe,
+      summary: safe
+        ? `${best.name ?? best.mint} (${best.level} risk ${best.riskScore}/100, max safe exit ${bestSafeExit}${bestSlip}) leads on structural safety and executable USDC exit depth.`
+        : `NO SAFE PICK - even top-ranked ${best.name ?? best.mint} carries ${best.level ?? "UNKNOWN"} risk (${best.riskScore ?? "n/a"}/100, max safe exit ${bestSafeExit}). Avoid or size tiny.`,
+    };
+
+    const worst = matrix[matrix.length - 1];
+    const worstSafeExit = worst.maxSafeExitUsd !== null ? "$" + worst.maxSafeExitUsd.toLocaleString("en-US") : "n/a";
+    const worstSlip = worst.worstSlippagePct !== null ? `, worst slippage ${worst.worstSlippagePct.toFixed(1)}%` : "";
+    const highestRiskWarning: CompareResult["highestRiskWarning"] = {
+      mint: worst.mint,
+      name: worst.name,
+      level: worst.level,
+      riskScore: worst.riskScore,
+      topFlags: worst.topFlags,
+      summary: `${worst.name ?? worst.mint} (${worst.level ?? "UNKNOWN"} risk ${worst.riskScore ?? "n/a"}/100, max safe exit ${worstSafeExit}${worstSlip}${worst.topFlags.length ? `, flags: ${worst.topFlags.join(", ")}` : ""}) poses the highest structural/illiquidity hazard.`,
+    };
+
+    const generatedAt = (this.deps.now?.() ?? new Date()).toISOString();
+    const base: Omit<CompareResult, "markdown"> = {
+      attribution: ATTRIBUTION,
+      generatedAt,
+      count: matrix.length,
+      matrix,
+      recommendedPick,
+      highestRiskWarning,
+    };
+    return { ...base, markdown: renderCompareMarkdown(base) };
+  }
+}
+
+function compositeSafetyScore(e: Omit<CompareEntry, "rank">): number {
+  if (e.riskScore === null) return -1000;
+  const baseSafety = 100 - e.riskScore;
+  const exitTierBonus = e.maxSafeExitUsd === null ? 0
+    : e.maxSafeExitUsd >= 10_000 ? 25
+    : e.maxSafeExitUsd >= 2_500 ? 12
+    : e.maxSafeExitUsd >= 500 ? 3
+    : -20;
+  const statusBonus = e.exitStatus === "ok" ? 10
+    : e.exitStatus === "illiquid" ? -10
+    : e.exitStatus === "no_route" ? -25
+    : 0;
+  const slipPenalty = Math.min(30, (e.worstSlippagePct ?? 0) * 0.3);
+  const anomalyPenalty = (e.anomalyScore ?? 0) * 0.15;
+  const ratioPenalty = e.paperVsRealRatio != null && e.paperVsRealRatio > 1.5 ? Math.min(15, (e.paperVsRealRatio - 1) * 2) : 0;
+  const liqTie = Math.min(10, Math.log10(1 + Math.max(0, e.liquidityUsd ?? 0)));
+  return baseSafety + exitTierBonus + statusBonus - slipPenalty - anomalyPenalty - ratioPenalty + liqTie;
+}
+
+export function renderCompareMarkdown(c: Omit<CompareResult, "markdown">): string {
+  const L: string[] = [];
+  L.push(`# Solana Long-Tail Comparison Matrix (${c.count} tokens)`);
+  L.push(`> **${ATTRIBUTION}** - generated ${c.generatedAt}`, "");
+  L.push(`- **Recommended Pick:** ${c.recommendedPick.summary}`);
+  L.push(`- **Highest Risk Warning:** ${c.highestRiskWarning.summary}`, "");
+  L.push("| Rank | Token | Risk | Anomaly | Paper Liq | Exit Status | Worst Slip | Max Safe Exit | Top Flags |");
+  L.push("|---|---|---|---|---|---|---|---|---|");
+  for (const r of c.matrix) {
+    const safeStr = r.maxSafeExitUsd !== null ? "$" + r.maxSafeExitUsd.toLocaleString("en-US") : "n/a";
+    const slipStr = r.worstSlippagePct !== null ? r.worstSlippagePct.toFixed(1) + "%" : "n/a";
+    L.push(`| #${r.rank} | ${r.name ?? r.mint.slice(0, 8)} | ${r.level ?? "UNKNOWN"} (${r.riskScore ?? "n/a"}) | ${r.anomalyScore ?? "n/a"} | ${usd(r.liquidityUsd)} | ${r.exitStatus ?? "n/a"} | ${slipStr} | ${safeStr} | ${r.topFlags.join(", ") || "none"} |`);
+  }
+  L.push("", "---", `_${ATTRIBUTION}. Heuristic analysis, not financial advice._`);
+  return L.join("\n");
 }
 
 function premiumNotes(r: RiskReport, p: Pool): string[] {
