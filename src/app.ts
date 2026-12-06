@@ -102,8 +102,8 @@ export async function handleWeb(req: Request, o: ServerOpts): Promise<Response> 
         servers: [{ url: u.origin }],
         paths: {
           "/scan": { get: { summary: "Scan new/trending Solana pools and score risk", parameters: [q("limit", "max results"), q("demo", "1 = offline fixtures")], responses: ok } },
-          "/analyze": { get: { summary: "Analyze a Solana token mint", parameters: [{ ...q("mint", "Solana token mint"), required: true }, q("demo", "1 = offline fixtures")], responses: ok } },
-          "/premium/analyze": { get: { summary: "Premium analysis, paid via x402 (USDC on Solana)", parameters: [{ ...q("mint", "Solana token mint"), required: true }], responses: { ...ok, "402": { description: "Payment required" } } } },
+          "/analyze": { get: { summary: "Analyze a Solana token mint or query", parameters: [{ ...q("q", "Solana token mint or query"), required: true }, q("demo", "1 = offline fixtures")], responses: ok } },
+          "/premium/analyze": { get: { summary: "Premium analysis, paid via x402 (USDC on Solana)", parameters: [{ ...q("q", "Solana token mint or query"), required: true }], responses: { ...ok, "402": { description: "Payment required" } } } },
           "/mcp": { post: { summary: "MCP JSON-RPC endpoint (tools/list, tools/call)", requestBody: { content: { "application/json": { schema: { type: "object" } } } }, responses: ok } },
         },
         "x-attribution": ATTRIBUTION,
