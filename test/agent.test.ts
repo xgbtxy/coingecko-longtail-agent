@@ -7,7 +7,7 @@ import { scoreRisk } from "../src/risk.js";
 import { fixtureFetch, FIXTURE_MINTS } from "../src/fixtures.js";
 import { createApp } from "../src/server.js";
 import { handleWeb } from "../src/app.js";
-import { paymentRequirements, verifyPayment } from "../src/x402.js";
+import { paymentRequirements, SOLANA_MAINNET, verifyPayment } from "../src/x402.js";
 import { ATTRIBUTION, SOLANA_USDC_MINT } from "../src/types.js";
 
 const mk = () => new Sentinel({ cg: new CoinGeckoClient({ fetchFn: fixtureFetch }), rpc: new SolanaRpc(undefined, fixtureFetch) });
@@ -131,9 +131,11 @@ describe("sentinel", () => {
 
 describe("x402", () => {
   const cfg = { payTo: "PubAddr1111111111111111111111111111111111", priceUsdc: 0.02, resource: "/r" };
-  it("builds solana usdc requirements", () => {
-    const a = paymentRequirements(cfg).accepts[0];
-    expect(a.network).toBe("solana"); expect(a.asset).toBe(SOLANA_USDC_MINT); expect(a.maxAmountRequired).toBe("20000");
+  it("builds solana usdc x402 v2 requirements", () => {
+    const req = paymentRequirements(cfg);
+    expect(req.x402Version).toBe(2);
+    const a = req.accepts[0];
+    expect(a.network).toBe(SOLANA_MAINNET); expect(a.asset).toBe(SOLANA_USDC_MINT); expect(a.amount).toBe("20000");
   });
   it("rejects missing/unknown payment, accepts dev header only in dev mode", async () => {
     expect(await verifyPayment(undefined, cfg)).toBe(false);
@@ -160,7 +162,8 @@ describe("http server", () => {
       expect(free.attribution).toBe(ATTRIBUTION); expect(free.markdown).toBeUndefined(); expect(free.level).toBe("CRITICAL");
       const r402 = await fetch(`${b}/premium/analyze?q=${FIXTURE_MINTS.rug}`);
       expect(r402.status).toBe(402);
-      expect((await r402.json()).accepts[0].network).toBe("solana");
+      expect(r402.headers.get("PAYMENT-REQUIRED")).toBeTruthy();
+      expect((await r402.json()).accepts[0].network).toBe(SOLANA_MAINNET);
       const paid = await fetch(`${b}/premium/analyze?q=${FIXTURE_MINTS.rug}`, { headers: { "x-payment": "dev-paid" } });
       expect(paid.status).toBe(200);
       const pj = await paid.json(); expect(pj.mode).toBe("premium"); expect(pj.markdown).toContain("Data by CoinGecko API");
@@ -262,8 +265,9 @@ describe("agent terminal UI", () => {
       sentinel: mk(), demoSentinel: mkJ(), x402: { payTo: "BZzBzvG71psSKW9GHovEQvdhoF6hRNVJe6yWEyjYP1k3", priceUsdc: 0.02 },
     });
     expect(r.status).toBe(200);
-    const meta = (await r.json()) as { network: string; payTo: string };
-    expect(meta.network).toBe("solana");
+    const meta = (await r.json()) as { x402Version: number; network: string; payTo: string };
+    expect(meta.x402Version).toBe(2);
+    expect(meta.network).toBe(SOLANA_MAINNET);
     expect(meta.payTo).toBe("BZzBzvG71psSKW9GHovEQvdhoF6hRNVJe6yWEyjYP1k3");
 
     const demoScan = await handleWeb(new Request("https://w.test/scan?limit=2&demo=1"), {

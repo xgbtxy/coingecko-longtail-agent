@@ -1,7 +1,7 @@
 import { ATTRIBUTION, SOLANA_USDC_MINT } from "./types.js";
 import type { Sentinel } from "./agent.js";
 import { FIXTURE_MINTS } from "./fixtures.js";
-import { paymentRequirements, verifyPayment, type X402Config } from "./x402.js";
+import { paymentRequiredResponse, paymentRequirements, SOLANA_MAINNET, verifyPayment, type X402Config } from "./x402.js";
 
 export interface ServerOpts {
   sentinel: Sentinel;
@@ -95,15 +95,45 @@ export async function handleWeb(req: Request, o: ServerOpts): Promise<Response> 
     }
     if (req.method === "GET" && u.pathname === "/openapi.json") {
       const q = (name: string, d: string) => ({ name, in: "query", required: false, description: d, schema: { type: "string" } });
-      const ok = { "200": { description: "OK" } };
+      const ok = { "200": { description: "OK", content: { "application/json": { schema: { type: "object", properties: { attribution: { type: "string" } } } } } } };
       return json(200, {
         openapi: "3.1.0",
-        info: { title: "CoinGecko Long-Tail Sentinel", version: "0.1.0", description: ATTRIBUTION },
+        info: { title: "CoinGecko Long-Tail Sentinel", version: "0.2.0", description: ATTRIBUTION },
         servers: [{ url: u.origin }],
         paths: {
           "/scan": { get: { summary: "Scan new/trending Solana pools and score risk", parameters: [q("limit", "max results"), q("demo", "1 = offline fixtures")], responses: ok } },
           "/analyze": { get: { summary: "Analyze a Solana token mint or query", parameters: [{ ...q("q", "Solana token mint or query"), required: true }, q("demo", "1 = offline fixtures")], responses: ok } },
-          "/premium/analyze": { get: { summary: "Premium analysis, paid via x402 (USDC on Solana)", parameters: [{ ...q("q", "Solana token mint or query"), required: true }], responses: { ...ok, "402": { description: "Payment required" } } } },
+          "/premium/analyze": {
+            get: {
+              summary: "Premium analysis, paid via x402 v2 (USDC on Solana)",
+              "x-payment-info": { price: { mode: "fixed", currency: "USD", amount: o.x402.priceUsdc.toFixed(6) }, protocols: [{ x402: {} }] },
+              parameters: [{ ...q("q", "Solana token mint or query"), required: true }, q("demo", "1 = offline fixtures")],
+              responses: {
+                "200": {
+                  description: "Full due-diligence dossier with exit-liquidity simulation and Memo v2 attestation",
+                  content: {
+                    "application/json": {
+                      schema: {
+                        type: "object",
+                        properties: {
+                          attribution: { type: "string" },
+                          mode: { type: "string" },
+                          mint: { type: "string" },
+                          verdict: { type: "string" },
+                          risk: { type: "object" },
+                          exitLiquidity: { type: "object" },
+                          attestation: { type: "object" },
+                          markdown: { type: "string" },
+                        },
+                        required: ["attribution", "mode", "mint", "verdict"],
+                      },
+                    },
+                  },
+                },
+                "402": { description: "Payment required (x402 v2 Solana USDC)" },
+              },
+            },
+          },
           "/mcp": { post: { summary: "MCP JSON-RPC endpoint (tools/list, tools/call)", requestBody: { content: { "application/json": { schema: { type: "object" } } } }, responses: ok } },
         },
         "x-attribution": ATTRIBUTION,
@@ -112,10 +142,10 @@ export async function handleWeb(req: Request, o: ServerOpts): Promise<Response> 
     if (u.pathname === "/health") return json(200, { ok: true, attribution: ATTRIBUTION });
     if (u.pathname === "/.well-known/x402") {
       return json(200, {
-        x402Version: 1,
+        x402Version: 2,
         service: "coingecko-longtail-agent",
         attribution: ATTRIBUTION,
-        network: "solana",
+        network: SOLANA_MAINNET,
         asset: SOLANA_USDC_MINT,
         payTo: o.x402.payTo || null,
         priceUsdc: String(o.x402.priceUsdc),
@@ -141,23 +171,29 @@ export async function handleWeb(req: Request, o: ServerOpts): Promise<Response> 
     if (req.method === "GET" && u.pathname === "/premium/analyze") {
       const q = u.searchParams.get("q");
       if (!q) return json(400, { error: "q required" });
-      const cfg: X402Config = { ...o.x402, resource: u.pathname + u.search };
-      const hdr = req.headers.get("x-payment") ?? req.headers.get("payment-signature") ?? undefined;
+      const cfg: X402Config = { ...o.x402, resource: u.toString() };
+      const hdr = req.headers.get("payment-signature") ?? req.headers.get("x-payment") ?? undefined;
       if (!(await verifyPayment(hdr, cfg))) {
         if (!cfg.payTo) return json(503, { error: "premium paywall not configured (X402_PAY_TO)" });
-        return json(402, paymentRequirements(cfg));
+        return paymentRequiredResponse(cfg, CORS);
       }
-      return json(200, await sentinel.analyze(q, "premium"));
+      return json(200, await withRateLimitFallback(
+        () => sentinel.analyze(q, "premium"),
+        o.demoSentinel ? () => o.demoSentinel!.analyze(q, "premium") : undefined,
+      ));
     }
     if (req.method === "POST" && u.pathname === "/mcp") {
       const m = JSON.parse((await req.text()) || "{}");
       const reply = (result: unknown) => json(200, { jsonrpc: "2.0", id: m.id ?? null, result });
-      if (m.method === "initialize") return reply({ protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "coingecko-longtail-agent", version: "0.1.0" } });
+      if (m.method === "initialize") return reply({ protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "coingecko-longtail-agent", version: "0.2.0" } });
       if (m.method === "tools/list") return reply({ tools: TOOLS });
       if (m.method === "tools/call") {
         const a = m.params?.arguments ?? {};
-        const out = m.params?.name === "scan_longtail" ? await sentinel.scan(Number(a.limit ?? 10))
-          : m.params?.name === "analyze_token" ? freeView(await sentinel.analyze(String(a.target ?? ""), "free")) : null;
+        const out = m.params?.name === "scan_longtail"
+          ? await withRateLimitFallback(() => sentinel.scan(Number(a.limit ?? 10)), o.demoSentinel ? () => o.demoSentinel!.scan(Number(a.limit ?? 10)) : undefined)
+          : m.params?.name === "analyze_token"
+            ? freeView(await withRateLimitFallback(() => sentinel.analyze(String(a.target ?? ""), "free"), o.demoSentinel ? () => o.demoSentinel!.analyze(String(a.target ?? ""), "free") : undefined))
+            : null;
         if (!out) return json(200, { jsonrpc: "2.0", id: m.id ?? null, error: { code: -32602, message: "unknown tool" } });
         return reply({ content: [{ type: "text", text: JSON.stringify(out) }] });
       }
