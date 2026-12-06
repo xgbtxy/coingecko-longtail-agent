@@ -330,3 +330,35 @@ describe("polish: 429 fallback, favicon, openapi, worker cache", () => {
     expect(c.liveSentinel).not.toBe(a.liveSentinel);
   });
 });
+
+describe("live scan -> analyze continuity", () => {
+  const MINT = "LiveMint".padEnd(40, "1");
+  const item = { attributes: { address: "PoolAddr1", name: "LIVE / SOL", base_token_price_usd: "0.01", reserve_in_usd: "50000", volume_usd: { h24: "20000" }, transactions: { h24: { buys: 100, sells: 80, buyers: 40, sellers: 30 } }, price_change_percentage: { h24: "5", h1: "1" }, pool_created_at: "2026-12-01T00:00:00Z" }, relationships: { base_token: { data: { id: "solana_" + MINT } } } };
+  const f = (async (u: any) => {
+    const s = String(u);
+    if (s.includes("/tokens/")) return new Response("limit", { status: 429 });
+    if (s.includes("new_pools") || s.includes("trending_pools")) return new Response(JSON.stringify({ data: [item] }), { status: 200 });
+    return new Response("limit", { status: 429 });
+  }) as typeof fetch;
+  const mkLive = () => new Sentinel({ cg: new CoinGeckoClient({ fetchFn: f }), rpc: new SolanaRpc(undefined, fixtureFetch) });
+  it("analyze after scan uses cached pools when tokenPools is 429", async () => {
+    const s = mkLive();
+    await s.scan(5);
+    const d = await s.analyze(MINT);
+    expect(d.pool?.name).toBe("LIVE / SOL");
+    expect(d.risk).not.toBeNull();
+    expect(d.verdict).not.toMatch(/UNKNOWN/);
+    const byName = await s.analyze("live");
+    expect(byName.mint).toBe(MINT);
+  });
+  it("analyze without scan recovers via new/trending pools", async () => {
+    const d = await mkLive().analyze(MINT);
+    expect(d.risk).not.toBeNull();
+  });
+  it("GET / html renders picks quick buttons", async () => {
+    const html = await (await handleWeb(new Request("https://w.test/"), { sentinel: mk(), x402: { payTo: "", priceUsdc: 0.02 } })).text();
+    expect(html).toContain('id="picks"');
+    expect(html).toContain("renderPicks");
+    expect(html).toContain("slice(0,6)");
+  });
+});

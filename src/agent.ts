@@ -65,12 +65,46 @@ export interface AgentDeps { cg: CoinGeckoClient; rpc: SolanaRpc; jupiter?: Jupi
 export class Sentinel {
   constructor(private deps: AgentDeps) {}
 
+  private seenPools = new Map<string, Pool[]>();
+
+  private remember(pools: Pool[]) {
+    for (const p of pools) {
+      const list = this.seenPools.get(p.mint) ?? [];
+      const i = list.findIndex((x) => x.address === p.address);
+      if (i >= 0) list[i] = p; else list.push(p);
+      this.seenPools.set(p.mint, list);
+    }
+    return pools;
+  }
+
   private async resolve(target: string): Promise<{ mint: string; pools: Pool[] }> {
-    if (isSolanaAddress(target)) return { mint: target, pools: await this.deps.cg.tokenPools(target) };
-    const found = await this.deps.cg.search(target);
+    const limited = (e: unknown) => /HTTP (401|403|429)/.test(e instanceof Error ? e.message : String(e));
+    if (isSolanaAddress(target)) {
+      let err: unknown;
+      try {
+        const pools = await this.deps.cg.tokenPools(target);
+        if (pools.length) return { mint: target, pools: this.remember(pools) };
+      } catch (e) { if (!limited(e)) throw e; err = e; }
+      const cached = this.seenPools.get(target);
+      if (cached?.length) return { mint: target, pools: cached };
+      for (const fn of [() => this.deps.cg.newPools(), () => this.deps.cg.trendingPools()]) {
+        try {
+          const hit = this.remember(await fn()).filter((p) => p.mint === target);
+          if (hit.length) return { mint: target, pools: this.seenPools.get(target)! };
+        } catch (e) { if (!limited(e)) throw e; err ??= e; }
+      }
+      if (err) throw err;
+      return { mint: target, pools: [] };
+    }
+    let found: Pool[];
+    try { found = this.remember(await this.deps.cg.search(target)); } catch (e) {
+      if (!limited(e)) throw e;
+      const q = target.toLowerCase();
+      found = [...this.seenPools.values()].flat().filter((p) => p.name.toLowerCase().includes(q));
+      if (!found.length) throw e;
+    }
     if (!found.length) throw new Error(`No Solana pool found for query "${target}"`);
-    const mint = found[0].mint;
-    return { mint, pools: await this.deps.cg.tokenPools(mint) };
+    return this.resolve(found[0].mint);
   }
 
   async analyze(target: string, mode: "free" | "premium" = "free"): Promise<Dossier> {
@@ -106,6 +140,7 @@ export class Sentinel {
   /** Discover new + trending long-tail pools and rank by risk-adjusted opportunity. */
   async scan(limit = 10, minLiquidityUsd = 1_000) {
     const [fresh, trending] = await Promise.all([this.deps.cg.newPools(), this.deps.cg.trendingPools()]);
+    this.remember([...fresh, ...trending]);
     const uniq = new Map<string, Pool>();
     for (const p of [...fresh, ...trending]) if (!uniq.has(p.address)) uniq.set(p.address, p);
     const now = (this.deps.now?.() ?? new Date()).getTime();

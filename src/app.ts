@@ -61,6 +61,7 @@ pre{background:#070a0e;border:1px solid #1f2b38;border-radius:6px;padding:14px;w
 <div class="row"><button id="scan">/scan</button><button id="analyze">/analyze</button><button id="premium">/premium/analyze</button>
 <label><input id="demo" type="checkbox"> offline fixture mode (?demo=1)</label>
 <label><input id="dev" type="checkbox"> send dev-paid header (X402_DEV_MODE=1)</label></div>
+<div id="picks" class="row"></div>
 <pre id="out">Click /scan or pick a Fixture mint above to run the agent. Free tier returns a risk summary; /premium/analyze enforces Solana USDC x402 and returns the full dossier with Jupiter exit-liquidity simulation and an unsigned Solana Memo v2 attestation.</pre>
 </main><footer>Data by CoinGecko API - heuristic analysis, not financial advice. Read-only: the agent never holds keys.</footer>
 <script>
@@ -69,7 +70,8 @@ function withDemo(p){return demo.checked?(p+(p.includes('?')?'&':'?')+'demo=1'):
 async function run(path,headers){const u=withDemo(path);out.textContent='Running '+u+' ...';
 try{const r=await fetch(u,{headers:headers||{}});const t=await r.text();let j;try{j=JSON.parse(t)}catch(e){}
 let s=j&&typeof j.markdown==='string'?j.markdown+'\\n\\n--- JSON ---\\n'+JSON.stringify(Object.assign({},j,{markdown:undefined}),null,2):(j?JSON.stringify(j,null,2):t);
-out.textContent='HTTP '+r.status+'\\n'+s}catch(e){out.textContent='Error: '+e.message}}
+if(j&&Array.isArray(j.results))renderPicks(j.results);out.textContent='HTTP '+r.status+'\\n'+s}catch(e){out.textContent='Error: '+e.message}}
+function renderPicks(rs){const box=document.getElementById('picks');box.textContent='';rs.slice(0,6).forEach(function(x){const b=document.createElement('button');b.type='button';b.className='pick';b.textContent=x.name+' ['+x.riskScore+']';b.onclick=function(){q.value=x.mint;run('/analyze?q='+encodeURIComponent(x.mint))};box.appendChild(b)})}
 document.getElementById('fillRug').onclick=function(){q.value='${FIXTURE_MINTS.rug}';demo.checked=true};
 document.getElementById('fillOk').onclick=function(){q.value='${FIXTURE_MINTS.solid}';demo.checked=true};
 document.getElementById('scan').onclick=function(){run('/scan?limit=10')};
