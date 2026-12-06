@@ -98,11 +98,16 @@ export async function handleWeb(req: Request, o: ServerOpts): Promise<Response> 
       const ok = { "200": { description: "OK", content: { "application/json": { schema: { type: "object", properties: { attribution: { type: "string" } } } } } } };
       return json(200, {
         openapi: "3.1.0",
-        info: { title: "CoinGecko Long-Tail Sentinel", version: "0.2.0", description: ATTRIBUTION },
+        info: {
+          title: "CoinGecko Long-Tail Sentinel",
+          version: "0.2.0",
+          description: ATTRIBUTION,
+          contact: { email: "xgbtxy@users.noreply.github.com" },
+        },
         servers: [{ url: u.origin }],
         paths: {
-          "/scan": { get: { summary: "Scan new/trending Solana pools and score risk", parameters: [q("limit", "max results"), q("demo", "1 = offline fixtures")], responses: ok } },
-          "/analyze": { get: { summary: "Analyze a Solana token mint or query", parameters: [{ ...q("q", "Solana token mint or query"), required: true }, q("demo", "1 = offline fixtures")], responses: ok } },
+          "/scan": { get: { summary: "Scan new/trending Solana pools and score risk", security: [], parameters: [q("limit", "max results"), q("demo", "1 = offline fixtures")], responses: ok } },
+          "/analyze": { get: { summary: "Analyze a Solana token mint or query", security: [], parameters: [{ ...q("q", "Solana token mint or query"), required: true }, q("demo", "1 = offline fixtures")], responses: ok } },
           "/premium/analyze": {
             get: {
               summary: "Premium analysis, paid via x402 v2 (USDC on Solana)",
@@ -134,7 +139,7 @@ export async function handleWeb(req: Request, o: ServerOpts): Promise<Response> 
               },
             },
           },
-          "/mcp": { post: { summary: "MCP JSON-RPC endpoint (tools/list, tools/call)", requestBody: { content: { "application/json": { schema: { type: "object" } } } }, responses: ok } },
+          "/mcp": { post: { summary: "MCP JSON-RPC endpoint (tools/list, tools/call)", security: [], requestBody: { content: { "application/json": { schema: { type: "object" } } } }, responses: ok } },
         },
         "x-attribution": ATTRIBUTION,
       });

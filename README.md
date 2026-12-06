@@ -3,7 +3,8 @@
 > **Data by CoinGecko API** - Superteam x CoinGecko "Long Tail" Hackathon, **AI Agents track**.
 
 - **Live Demo & Agent Terminal UI**: https://coingecko-longtail-agent.yan8925298.workers.dev (supports both live Solana queries and `?demo=1` fixture mode)
-- **x402 Discovery**: https://coingecko-longtail-agent.yan8925298.workers.dev/.well-known/x402
+- **x402 v2 Discovery & OpenAPI**: https://coingecko-longtail-agent.yan8925298.workers.dev/.well-known/x402 · https://coingecko-longtail-agent.yan8925298.workers.dev/openapi.json
+- **x402scan Listing (Solana USDC)**: https://www.x402scan.com/server/c5162bc1-30f4-453e-b328-d7b69f2c8319
 
 ## Screenshots (Live Agent Terminal UI)
 ![Solana Long-Tail Pool Scan](./docs/screenshots/scan-pools.png)
@@ -20,7 +21,7 @@ An autonomous agent that discovers emerging Solana pools via **CoinGecko Onchain
 - **SPL Mint & Holder Inspection (`src/solana.ts`)**: Calls Solana JSON-RPC (`getAccountInfo` with `jsonParsed` + `getTokenLargestAccounts`) to verify token existence, decimals, supply, active `mintAuthority` / `freezeAuthority` rug risks, and top-1 / top-10 holder concentration.
 - **Jupiter Exit-Liquidity Simulation (`src/jupiter.ts`)**: Queries read-only Jupiter swap quotes against Solana USDC (`EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v`) for `$500` and `$2,500` simulated exits to flag paper liquidity vs. real exit slippage (`EXIT_SLIPPAGE` / `NO_EXIT_ROUTE`).
 - **Verifiable Solana Memo v2 Attestation (`src/memo.ts`)**: Hashes each audit decision (SHA-256) into an **unsigned Solana Memo Program v2** (`MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr`) instruction payload so any wallet can anchor the audit trail on-chain without the agent holding private keys.
-- **Solana USDC x402 Paywall (`src/x402.ts`)**: Gates `/premium/analyze` behind an HTTP `402` challenge accepting native Solana USDC (`network: "solana"`).
+- **Solana USDC x402 v2 Paywall (`src/x402.ts`)**: Gates `/premium/analyze` behind an x402 v2 HTTP `402` challenge (`PAYMENT-REQUIRED` header) accepting native Solana USDC (`solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp`).
 
 ## Hackathon track mapping
 | Requirement | Where |
