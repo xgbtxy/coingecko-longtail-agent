@@ -4,7 +4,8 @@
 
 - **Live Demo & Agent Terminal UI**: https://coingecko-longtail-agent.yan8925298.workers.dev (supports both live Solana queries and `?demo=1` fixture mode)
 - **x402 v2 Discovery & OpenAPI**: https://coingecko-longtail-agent.yan8925298.workers.dev/.well-known/x402 · https://coingecko-longtail-agent.yan8925298.workers.dev/openapi.json
-- **x402scan Listing (Solana USDC)**: https://www.x402scan.com/server/c5162bc1-30f4-453e-b328-d7b69f2c8319
+- **x402scan Listing (4/4 resources, Solana USDC v2)**: https://www.x402scan.com/server/c5162bc1-30f4-453e-b328-d7b69f2c8319
+- **Official MCP Registry**: `io.github.xgbtxy/coingecko-longtail-agent` (`https://registry.modelcontextprotocol.io/v0.1/servers?search=coingecko-longtail-agent`)
 
 ## Screenshots (Live Agent Terminal UI)
 ![Solana Long-Tail Pool Scan](./docs/screenshots/scan-pools.png)

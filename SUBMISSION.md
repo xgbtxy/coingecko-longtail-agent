@@ -37,7 +37,8 @@ Live mode: set `COINGECKO_API_KEY` (and optionally `SOLANA_RPC_URL`), drop `--of
 
 ## Links
 - Live Demo (Agent Terminal UI + `/scan` + `/mcp` + `/.well-known/x402`): https://coingecko-longtail-agent.yan8925298.workers.dev
-- x402scan Directory (Solana USDC v2): https://www.x402scan.com/server/c5162bc1-30f4-453e-b328-d7b69f2c8319
+- x402scan Directory (4/4 resources, Solana USDC v2): https://www.x402scan.com/server/c5162bc1-30f4-453e-b328-d7b69f2c8319
+- Official MCP Registry: `io.github.xgbtxy/coingecko-longtail-agent` (`https://registry.modelcontextprotocol.io/v0.1/servers?search=coingecko-longtail-agent`)
 - Repo: https://github.com/xgbtxy/coingecko-longtail-agent
 - Demo video: _<add link>_ (script in `DEMO_SCRIPT.md`)
 - License: MIT
