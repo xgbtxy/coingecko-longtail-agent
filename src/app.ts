@@ -3,7 +3,19 @@ import type { Sentinel } from "./agent.js";
 import { FIXTURE_MINTS } from "./fixtures.js";
 import { paymentRequiredResponse, SOLANA_MAINNET, verifyPayment, type X402Config } from "./x402.js";
 
-export const VERSION = "0.3.0";
+export const VERSION = "0.3.1";
+
+const SUPPORTED_MCP_VERSIONS = new Set(["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]);
+const DEFAULT_MCP_VERSION = "2025-06-18";
+const MAX_QUERY_LEN = 128;
+const CTRL_CHARS = /[\x00-\x1f\x7f]/;
+
+const READONLY_ANNOTATIONS = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: true,
+} as const;
 
 export interface ServerOpts {
   sentinel: Sentinel;
@@ -14,39 +26,85 @@ export interface ServerOpts {
 const TOOLS = [
   {
     name: "analyze_token",
-    description: "Free Solana long-tail risk & 3-tier Jupiter exit-liquidity summary ($500/$2.5K/$10K) with Memo v2 digest (mint or query). Data by CoinGecko API",
-    inputSchema: { type: "object", properties: { target: { type: "string", description: "Solana SPL mint address or token search query" } }, required: ["target"] },
+    title: "Analyze Solana Long-Tail Token",
+    description: "Analyze a Solana token by SPL mint address or search query, returning structural risk score, wash-trade flags, 3-tier Jupiter USDC exit-liquidity curve at $500, $2,500, and $10,000, maxSafeExitUsd, paperVsRealRatio, and an unsigned Solana Memo v2 SHA-256 attestation. Returns a not-found verdict if no active Solana pool exists. Data by CoinGecko API.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        target: {
+          type: "string",
+          minLength: 1,
+          maxLength: 128,
+          description: "Solana SPL mint address (Base58) or token symbol/name search query",
+        },
+      },
+      required: ["target"],
+      additionalProperties: false,
+    },
+    annotations: READONLY_ANNOTATIONS,
   },
   {
     name: "scan_longtail",
-    description: "Scan new/trending Solana pools ranked by risk-adjusted opportunity. Data by CoinGecko API",
-    inputSchema: { type: "object", properties: { limit: { type: "number", description: "Max pools to return (default 10)" } } },
+    title: "Scan Emerging Solana Pools",
+    description: "Scan newly created and trending Solana liquidity pools from CoinGecko Onchain, ranked by risk-adjusted opportunity score with pool TVL, 24h volume, and warning tags. Falls back to deterministic sample fixtures if upstream rate limits occur. Data by CoinGecko API.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 50,
+          default: 10,
+          description: "Maximum number of ranked Solana pools to return (1 to 50, default 10)",
+        },
+      },
+      additionalProperties: false,
+    },
+    annotations: READONLY_ANNOTATIONS,
   },
   {
     name: "compare_longtail_tokens",
-    description: "Compare 2-5 Solana tokens side-by-side ranked by structural safety and real Jupiter USDC exit liquidity ($500 / $2,500 / $10,000). Data by CoinGecko API",
+    title: "Compare Solana Long-Tail Tokens",
+    description: "Compare 2 to 5 Solana tokens side by side by structural safety score, wash-trade indicators, and real Jupiter USDC exit liquidity at $500, $2,500, and $10,000, returning a ranked matrix, recommendedPick with NO SAFE PICK guard, and highestRiskWarning. Returns an error if fewer than 2 or more than 5 distinct targets are supplied. Data by CoinGecko API.",
     inputSchema: {
       type: "object",
       properties: {
         targets: {
           type: "array",
-          items: { type: "string" },
+          items: { type: "string", minLength: 1, maxLength: 128 },
           minItems: 2,
           maxItems: 5,
-          description: "2 to 5 Solana token mint addresses or search queries to compare",
+          description: "Array of 2 to 5 distinct Solana SPL mint addresses or search queries to compare",
         },
       },
       required: ["targets"],
+      additionalProperties: false,
     },
+    annotations: READONLY_ANNOTATIONS,
   },
 ];
 
 const CORS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Accept, X-PAYMENT, PAYMENT-SIGNATURE",
-  "Access-Control-Expose-Headers": "PAYMENT-REQUIRED, PAYMENT-RESPONSE",
+  "Access-Control-Allow-Headers": "Content-Type, Accept, Mcp-Session-Id, Mcp-Protocol-Version, X-PAYMENT, PAYMENT-SIGNATURE",
+  "Access-Control-Expose-Headers": "Mcp-Session-Id, PAYMENT-REQUIRED, PAYMENT-RESPONSE",
 };
+
+function validateTarget(raw: string | null | undefined): { ok: true; value: string } | { ok: false; error: string } {
+  const value = (raw ?? "").trim();
+  if (!value) return { ok: false, error: "q required" };
+  if (value.length > MAX_QUERY_LEN) return { ok: false, error: `query exceeds max length (${MAX_QUERY_LEN})` };
+  if (CTRL_CHARS.test(value)) return { ok: false, error: "query contains invalid control characters" };
+  return { ok: true, value };
+}
+
+function clampLimit(raw: unknown, def = 10, max = 50): number {
+  if (raw === null || raw === undefined || raw === "") return def;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return def;
+  return Math.min(max, Math.max(1, Math.trunc(n)));
+}
 
 async function withRateLimitFallback<T>(
   live: () => Promise<T>,
@@ -102,7 +160,7 @@ function buildLlmsTxt(origin: string, payTo: string, priceUsdc: number): string 
     `- \`GET ${origin}/analyze?q=<mint|query>\` — Free risk summary, 3-tier Jupiter exit-liquidity curve ($500/$2.5K/$10K), maxSafeExitUsd, paperVsRealRatio, and unsigned Memo v2 attestation.`,
     `- \`GET ${origin}/compare?q=<mint1>,<mint2>[,<mint3>...]\` — Side-by-side comparison matrix for 2-5 Solana tokens ranked by structural safety and real executable USDC depth, returning \`recommendedPick\` and \`highestRiskWarning\`.`,
     `- \`GET ${origin}/premium/analyze?q=<mint|query>\` — Full due-diligence dossier (cross-pool routing, SPL mint/holder telemetry, analyst notes, Markdown report) gated via x402 v2 Solana USDC.`,
-    `- \`POST ${origin}/mcp\` — Streamable HTTP MCP JSON-RPC 2.0 server (\`initialize\`, \`tools/list\`, \`tools/call\`).`,
+    `- \`POST ${origin}/mcp\` — Streamable HTTP MCP JSON-RPC 2.0 server (\`initialize\`, \`notifications/initialized\`, \`ping\`, \`tools/list\`, \`tools/call\`, \`resources/list\`, \`prompts/list\`).`,
     `- \`GET ${origin}/.well-known/x402\` — Machine-readable x402 v2 service & payment discovery metadata.`,
     `- \`GET ${origin}/openapi.json\` — OpenAPI 3.1 specification (x402scan compatible).`,
     `- \`GET ${origin}/health\` — Service health & attribution probe.`,
@@ -237,7 +295,7 @@ svg text{font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
   </div>
   <pre id="out" class="hidden">Click a One-Click Demo or /scan above to run the agent. Free tier returns risk + 3-tier Jupiter exit-liquidity simulation + Memo v2 attestation; /compare ranks 2-5 tokens side-by-side; /premium/analyze enforces Solana USDC x402.</pre>
 </main>
-<footer>Data by CoinGecko API - heuristic analysis, not financial advice. Read-only: the agent never holds keys. · <a href="https://glama.ai/mcp/connectors/io.github.xgbtxy/coingecko-longtail-agent" rel="noopener">Glama MCP Connector</a></footer>
+<footer>Data by CoinGecko API - heuristic analysis, not financial advice. Read-only: the agent never holds keys. · <a href="https://glama.ai/mcp/connectors/io.github.xgbtxy/coingecko-longtail-agent" target="_blank" rel="noopener noreferrer" style="color:#7cc6f5">Glama MCP Connector</a></footer>
 <script>
 const out=document.getElementById('out'),vis=document.getElementById('visual'),q=document.getElementById('q'),demo=document.getElementById('demo'),dev=document.getElementById('dev'),statusPill=document.getElementById('statusPill');
 const tabVis=document.getElementById('tabVis'),tabRaw=document.getElementById('tabRaw');
@@ -624,7 +682,7 @@ export async function handleWeb(req: Request, o: ServerOpts): Promise<Response> 
               },
             },
           },
-          "/mcp": { post: { summary: "MCP JSON-RPC endpoint (tools/list, tools/call)", security: [], requestBody: { content: { "application/json": { schema: { type: "object" } } } }, responses: ok } },
+          "/mcp": { post: { summary: "Streamable HTTP MCP JSON-RPC 2.0 endpoint (initialize, notifications/initialized, ping, tools/list, tools/call, resources/list, prompts/list)", security: [], requestBody: { content: { "application/json": { schema: { type: "object" } } } }, responses: ok } },
         },
         "x-attribution": ATTRIBUTION,
       });
@@ -640,6 +698,7 @@ export async function handleWeb(req: Request, o: ServerOpts): Promise<Response> 
         asset: SOLANA_USDC_MINT,
         payTo: o.x402.payTo || null,
         priceUsdc: String(o.x402.priceUsdc),
+        resources: [`${u.origin}/premium/analyze`],
         endpoints: {
           freeScan: "/scan",
           freeAnalyze: "/analyze?q=<mint>",
@@ -651,78 +710,165 @@ export async function handleWeb(req: Request, o: ServerOpts): Promise<Response> 
         },
       });
     }
-    if (req.method === "GET" && u.pathname === "/analyze") {
-      const q = u.searchParams.get("q");
-      if (!q) return json(400, { error: "q required" });
+    const methodNotAllowed = (allow: string) =>
+      new Response(JSON.stringify({ error: "method not allowed", attribution: ATTRIBUTION }), {
+        status: 405,
+        headers: { "content-type": "application/json", allow, ...CORS },
+      });
+    if (u.pathname === "/analyze") {
+      if (req.method !== "GET") return methodNotAllowed("GET, OPTIONS");
+      const qCheck = validateTarget(u.searchParams.get("q"));
+      if (!qCheck.ok) return json(400, { error: qCheck.error, attribution: ATTRIBUTION });
       const d = await withRateLimitFallback(
-        () => sentinel.analyze(q, "free"),
-        o.demoSentinel ? () => o.demoSentinel!.analyze(q, "free") : undefined,
+        () => sentinel.analyze(qCheck.value, "free"),
+        o.demoSentinel ? () => o.demoSentinel!.analyze(qCheck.value, "free") : undefined,
       );
       return json(200, { ...freeView(d), ...(d.fallbackNotice ? { fallbackNotice: d.fallbackNotice } : {}) });
     }
-    if (req.method === "GET" && u.pathname === "/compare") {
+    if (u.pathname === "/compare") {
+      if (req.method !== "GET") return methodNotAllowed("GET, OPTIONS");
       const raw = u.searchParams.get("q") ?? "";
+      if (raw.length > 800) return json(400, { error: "q exceeds maximum length", attribution: ATTRIBUTION });
       const targets = [...new Set(raw.split(",").map((s) => s.trim()).filter(Boolean))];
       if (targets.length < 2 || targets.length > 5) {
-        return json(400, { error: "q must contain 2 to 5 comma-separated token mints or queries" });
+        return json(400, { error: "q must contain 2 to 5 comma-separated token mints or queries", attribution: ATTRIBUTION });
+      }
+      for (const t of targets) {
+        const check = validateTarget(t);
+        if (!check.ok) return json(400, { error: check.error, attribution: ATTRIBUTION });
       }
       return json(200, await withRateLimitFallback(
         () => sentinel.compare(targets),
         o.demoSentinel ? () => o.demoSentinel!.compare(targets) : undefined,
       ));
     }
-    if (req.method === "GET" && u.pathname === "/scan") {
-      const lim = Number(u.searchParams.get("limit") ?? 10);
+    if (u.pathname === "/scan") {
+      if (req.method !== "GET") return methodNotAllowed("GET, OPTIONS");
+      const lim = clampLimit(u.searchParams.get("limit"), 10, 50);
       return json(200, await withRateLimitFallback(
         () => sentinel.scan(lim),
         o.demoSentinel ? () => o.demoSentinel!.scan(lim) : undefined,
       ));
     }
-    if (req.method === "GET" && u.pathname === "/premium/analyze") {
-      const q = u.searchParams.get("q");
-      if (!q) return json(400, { error: "q required" });
+    if (u.pathname === "/premium/analyze") {
+      if (req.method !== "GET") return methodNotAllowed("GET, OPTIONS");
       const cfg: X402Config = { ...o.x402, resource: u.toString() };
       const hdr = req.headers.get("payment-signature") ?? req.headers.get("x-payment") ?? undefined;
+      if (!hdr) {
+        if (!cfg.payTo) return json(503, { error: "premium paywall not configured (X402_PAY_TO)", attribution: ATTRIBUTION });
+        return paymentRequiredResponse(cfg, CORS);
+      }
+      const qCheck = validateTarget(u.searchParams.get("q"));
+      if (!qCheck.ok) return json(400, { error: qCheck.error, attribution: ATTRIBUTION });
       if (!(await verifyPayment(hdr, cfg))) {
-        if (!cfg.payTo) return json(503, { error: "premium paywall not configured (X402_PAY_TO)" });
+        if (!cfg.payTo) return json(503, { error: "premium paywall not configured (X402_PAY_TO)", attribution: ATTRIBUTION });
         return paymentRequiredResponse(cfg, CORS);
       }
       return json(200, await withRateLimitFallback(
-        () => sentinel.analyze(q, "premium"),
-        o.demoSentinel ? () => o.demoSentinel!.analyze(q, "premium") : undefined,
+        () => sentinel.analyze(qCheck.value, "premium"),
+        o.demoSentinel ? () => o.demoSentinel!.analyze(qCheck.value, "premium") : undefined,
       ));
     }
-    if (req.method === "POST" && u.pathname === "/mcp") {
-      const m = JSON.parse((await req.text()) || "{}");
-      const reply = (result: unknown) => json(200, { jsonrpc: "2.0", id: m.id ?? null, result });
-      if (m.method === "initialize") return reply({ protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "coingecko-longtail-agent", version: VERSION } });
+    if (u.pathname === "/mcp") {
+      if (req.method !== "POST") {
+        return new Response(JSON.stringify({ error: "method not allowed", attribution: ATTRIBUTION }), {
+          status: 405,
+          headers: { "content-type": "application/json", allow: "POST, OPTIONS", ...CORS },
+        });
+      }
+      const rawBody = await req.text();
+      /* eslint-disable @typescript-eslint/no-explicit-any */
+      let m: Record<string, any>;
+      try {
+        const parsed = JSON.parse(rawBody);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          return json(400, { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request" } });
+        }
+        m = parsed as Record<string, any>;
+      } catch {
+        return json(400, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
+      }
+      if (typeof m.method !== "string" || !m.method) {
+        return json(400, { jsonrpc: "2.0", id: m.id ?? null, error: { code: -32600, message: "Invalid Request" } });
+      }
+      if (m.method === "notifications/initialized" || (m.id === undefined && m.method.startsWith("notifications/")) || m.id === undefined) {
+        return new Response(null, { status: 202, headers: CORS });
+      }
+      const reply = (result: unknown) => json(200, { jsonrpc: "2.0", id: m.id, result });
+      const rpcErr = (code: number, message: string) => json(200, { jsonrpc: "2.0", id: m.id, error: { code, message } });
+
+      if (m.method === "initialize") {
+        const reqVer = typeof m.params?.protocolVersion === "string" ? m.params.protocolVersion : "";
+        const protocolVersion = SUPPORTED_MCP_VERSIONS.has(reqVer) ? reqVer : DEFAULT_MCP_VERSION;
+        return reply({
+          protocolVersion,
+          capabilities: { tools: { listChanged: false } },
+          serverInfo: { name: "coingecko-longtail-agent", title: "Solana Long-Tail Sentinel", version: VERSION },
+        });
+      }
+      if (m.method === "ping") return reply({});
       if (m.method === "tools/list") return reply({ tools: TOOLS });
+      if (m.method === "resources/list") return reply({ resources: [] });
+      if (m.method === "prompts/list") return reply({ prompts: [] });
       if (m.method === "tools/call") {
-        const a = m.params?.arguments ?? {};
-        if (m.params?.name === "compare_longtail_tokens") {
+        const a = (m.params?.arguments && typeof m.params.arguments === "object" ? m.params.arguments : {}) as Record<string, unknown>;
+        const toolName = m.params?.name;
+        if (toolName === "compare_longtail_tokens") {
           const rawTargets: string[] = Array.isArray(a.targets) ? a.targets.map(String) : typeof a.targets === "string" ? a.targets.split(",") : [];
           const targets = [...new Set<string>(rawTargets.map((t) => t.trim()).filter(Boolean))];
           if (targets.length < 2 || targets.length > 5) {
-            return json(200, { jsonrpc: "2.0", id: m.id ?? null, error: { code: -32602, message: "targets must contain 2 to 5 distinct token mints or queries" } });
+            return rpcErr(-32602, "targets must contain 2 to 5 distinct token mints or queries");
           }
-          const out = await withRateLimitFallback(
-            () => sentinel.compare(targets),
-            o.demoSentinel ? () => o.demoSentinel!.compare(targets) : undefined,
-          );
-          return reply({ content: [{ type: "text", text: JSON.stringify(out) }] });
+          for (const t of targets) {
+            const check = validateTarget(t);
+            if (!check.ok) return rpcErr(-32602, check.error);
+          }
+          try {
+            const out = await withRateLimitFallback(
+              () => sentinel.compare(targets),
+              o.demoSentinel ? () => o.demoSentinel!.compare(targets) : undefined,
+            );
+            return reply({ content: [{ type: "text", text: JSON.stringify(out) }] });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            return reply({ content: [{ type: "text", text: JSON.stringify({ error: msg, attribution: ATTRIBUTION }) }], isError: true });
+          }
         }
-        const out = m.params?.name === "scan_longtail"
-          ? await withRateLimitFallback(() => sentinel.scan(Number(a.limit ?? 10)), o.demoSentinel ? () => o.demoSentinel!.scan(Number(a.limit ?? 10)) : undefined)
-          : m.params?.name === "analyze_token"
-            ? freeView(await withRateLimitFallback(() => sentinel.analyze(String(a.target ?? ""), "free"), o.demoSentinel ? () => o.demoSentinel!.analyze(String(a.target ?? ""), "free") : undefined))
-            : null;
-        if (!out) return json(200, { jsonrpc: "2.0", id: m.id ?? null, error: { code: -32602, message: "unknown tool" } });
-        return reply({ content: [{ type: "text", text: JSON.stringify(out) }] });
+        if (toolName === "scan_longtail") {
+          const lim = clampLimit(a.limit, 10, 50);
+          try {
+            const out = await withRateLimitFallback(
+              () => sentinel.scan(lim),
+              o.demoSentinel ? () => o.demoSentinel!.scan(lim) : undefined,
+            );
+            return reply({ content: [{ type: "text", text: JSON.stringify(out) }] });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            return reply({ content: [{ type: "text", text: JSON.stringify({ error: msg, attribution: ATTRIBUTION }) }], isError: true });
+          }
+        }
+        if (toolName === "analyze_token") {
+          const check = validateTarget(typeof a.target === "string" ? a.target : a.target == null ? "" : String(a.target));
+          if (!check.ok) return rpcErr(-32602, check.error === "q required" ? "target is required" : check.error);
+          try {
+            const out = freeView(await withRateLimitFallback(
+              () => sentinel.analyze(check.value, "free"),
+              o.demoSentinel ? () => o.demoSentinel!.analyze(check.value, "free") : undefined,
+            ));
+            return reply({ content: [{ type: "text", text: JSON.stringify(out) }] });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            return reply({ content: [{ type: "text", text: JSON.stringify({ error: msg, attribution: ATTRIBUTION }) }], isError: true });
+          }
+        }
+        return rpcErr(-32602, "unknown tool");
       }
-      return json(200, { jsonrpc: "2.0", id: m.id ?? null, error: { code: -32601, message: "method not found" } });
+      return rpcErr(-32601, "method not found");
     }
     return json(404, { error: "not found" });
   } catch (e) {
-    return json(500, { error: e instanceof Error ? e.message : String(e), attribution: ATTRIBUTION });
+    const msg = e instanceof Error ? e.message : String(e);
+    if (msg.startsWith("No Solana pool found")) return json(404, { error: msg, attribution: ATTRIBUTION });
+    return json(500, { error: msg, attribution: ATTRIBUTION });
   }
 }

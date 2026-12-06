@@ -1,4 +1,4 @@
-# Solana Long-Tail Alpha & Risk Sentinel (`v0.3.0`)
+# Solana Long-Tail Alpha & Risk Sentinel (`v0.3.1`)
 
 [![xgbtxy/coingecko-longtail-agent MCP server](https://glama.ai/mcp/servers/xgbtxy/coingecko-longtail-agent/badges/score.svg)](https://glama.ai/mcp/servers/xgbtxy/coingecko-longtail-agent)
 
@@ -7,7 +7,7 @@
 - **Live Demo & Interactive Agent Terminal UI**: https://coingecko-longtail-agent.yan8925298.workers.dev (live Solana queries + `?demo=1` deterministic fixture mode)
 - **x402 v2 Discovery, OpenAPI 3.1 & `llms.txt`**: [/.well-known/x402](https://coingecko-longtail-agent.yan8925298.workers.dev/.well-known/x402) · [/openapi.json](https://coingecko-longtail-agent.yan8925298.workers.dev/openapi.json) · [/llms.txt](https://coingecko-longtail-agent.yan8925298.workers.dev/llms.txt)
 - **x402scan Verified Listing (Solana USDC v2, 0 errors / 0 warnings)**: https://www.x402scan.com/server/c5162bc1-30f4-453e-b328-d7b69f2c8319
-- **Official MCP Registry (`v0.3.0`)**: `io.github.xgbtxy/coingecko-longtail-agent` (`https://registry.modelcontextprotocol.io/v0.1/servers?search=coingecko-longtail-agent`)
+- **Official MCP Registry (`v0.3.1`)**: `io.github.xgbtxy/coingecko-longtail-agent` (`https://registry.modelcontextprotocol.io/v0.1/servers?search=coingecko-longtail-agent`)
 
 ## Screenshots (Live Agent Terminal UI)
 ![Solana Long-Tail Pool Scan](./docs/screenshots/scan-pools.png)
@@ -15,11 +15,11 @@
 
 An autonomous, read-only due-diligence agent that discovers emerging Solana pools via **CoinGecko Onchain (GeckoTerminal) API**, scores structural rug & wash-trade anomalies, cross-checks SPL mints on **Solana JSON-RPC**, simulates **3-tier real USDC exit depth (`$500 / $2,500 / $10,000`)** via Jupiter quotes, compares 2–5 tokens side-by-side, and emits an **unsigned Solana Memo v2 SHA-256 attestation**. Exposed as **Interactive Web UI**, **CLI**, **REST API**, **`/llms.txt`**, and **Streamable HTTP MCP server (`/mcp`)**, with a native **Solana USDC x402 v2 paywall** on `/premium/analyze`.
 
-## What's New in `v0.3.0`
-1. **3-Tier Real Exit-Liquidity Depth Curve (`$500 / $2,500 / $10,000`)**: Simulates progressive sell sizes into Solana USDC to compute `maxSafeExitUsd` (largest tier with `<= 15%` slippage) and `paperVsRealRatio` (reported CoinGecko reserve vs. implied constant-product executable depth — e.g. catching a `$60K` paper pool backed by only `$8K` real exit depth = `7.5x` paper trap).
-2. **Multi-Pool Horizontal Comparison Matrix (`GET /compare?q=m1,m2,...` & MCP `compare_longtail_tokens`)**: Ranks 2–5 tokens by composite structural safety + real USDC exitability, returning `recommendedPick` (with an automatic `NO SAFE PICK` guard when every candidate is `HIGH`/`CRITICAL`) and `highestRiskWarning`.
-3. **Zero-CDN Visual Agent Terminal (`GET /`)**: Single-file dark terminal with one-click judge demos, pure inline **SVG Paper Liquidity vs. Real Jupiter Exit Slippage bar chart**, risk/anomaly meters, multi-pool checkbox selection (`Compare Selected`), one-click copyable **Unsigned Solana Memo v2 JSON** & **Claude/Cursor MCP config**, plus instant `Visual Panel` / `Raw JSON + Markdown` toggle.
-4. **LLM & Agent Discovery (`GET /llms.txt`)**: Structured machine-readable guide covering all HTTP routes, MCP schemas, x402 v2 Solana USDC settlement, and CoinGecko attribution.
+## What's New in `v0.3.1`
+1. **Full Streamable HTTP MCP 2025-06-18 Compliance & Glama A-Grade Polish**: Proper `HTTP 202 Accepted` (empty body) for `notifications/initialized` and all JSON-RPC notifications, `ping`, `resources/list`, `prompts/list`, `-32700 Parse error` on malformed JSON, negotiated `protocolVersion`, explicit `capabilities.tools.listChanged`, plus standard `title` and read-only `annotations` on all 3 MCP tools (`analyze_token`, `scan_longtail`, `compare_longtail_tokens`).
+2. **x402 v2 Discovery & 402-Before-Validation**: `/.well-known/x402` exposes both the canonical `resources` URL array (`["<origin>/premium/analyze"]`) and `endpoints` map, while `/premium/analyze` enforces `402 Payment Required` before query validation for full `x402scan` and `gold-402` compliance.
+3. **3-Tier Real Exit-Liquidity Depth Curve (`$500 / $2,500 / $10,000`) & Multi-Pool Compare (`GET /compare` / MCP `compare_longtail_tokens`)**: Simulates progressive sell sizes into Solana USDC to compute `maxSafeExitUsd` and `paperVsRealRatio` (catching e.g. `$60K` paper liquidity backed by `$8K` real exit depth = `7.5x` paper trap) and ranks 2–5 tokens with `recommendedPick` / `highestRiskWarning`.
+4. **Zero-CDN Visual Agent Terminal (`GET /`) & `/llms.txt`**: Single-file dark terminal with one-click judge demos, pure inline **SVG Paper Liquidity vs. Real Jupiter Exit Slippage bar chart**, copyable **Unsigned Solana Memo v2 JSON** & **Claude/Cursor MCP config**, Glama MCP Connector link, and hardened input/boundary validation.
 
 ## How CoinGecko API is Used
 - **Discovery & Market Telemetry (`src/coingecko.ts`)**: Queries CoinGecko Onchain endpoints (`/networks/solana/new_pools`, `/networks/solana/trending_pools`, `/networks/solana/tokens/{mint}/pools`, and `/search/pools?network=solana`) for spot price, FDV, market cap, reported reserve (`reserve_in_usd`), 24h volume, buyer/seller counts, and 1h/24h price deltas.

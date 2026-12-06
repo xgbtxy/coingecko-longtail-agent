@@ -181,10 +181,21 @@ describe("http server", () => {
     await withServer({ payTo: "", priceUsdc: 0.02 }, async (b) => {
       const post = (body: unknown) => fetch(`${b}/mcp`, { method: "POST", body: JSON.stringify(body) }).then((r) => r.json());
       const init = await post({ jsonrpc: "2.0", id: 0, method: "initialize" });
-      expect(init.result.serverInfo.version).toBe("0.3.0");
+      expect(init.result.serverInfo.version).toBe("0.3.1");
+      expect(init.result.capabilities).toEqual({ tools: { listChanged: false } });
       const tools = (await post({ jsonrpc: "2.0", id: 1, method: "tools/list" })).result.tools;
       expect(tools).toHaveLength(3);
       expect(tools.map((t: { name: string }) => t.name)).toEqual(["analyze_token", "scan_longtail", "compare_longtail_tokens"]);
+      for (const tool of tools) {
+        expect(typeof tool.title).toBe("string");
+        expect(tool.title.length).toBeGreaterThan(3);
+        expect(tool.annotations).toEqual({
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: true,
+        });
+      }
       const c = await post({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "analyze_token", arguments: { target: FIXTURE_MINTS.solid } } });
       expect(c.result.content[0].text).toContain("Data by CoinGecko API");
       const cmp = await post({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "compare_longtail_tokens", arguments: { targets: [FIXTURE_MINTS.rug, FIXTURE_MINTS.solid] } } });
@@ -375,7 +386,7 @@ describe("live scan -> analyze continuity", () => {
     const d = await mkLive().analyze(MINT);
     expect(d.risk).not.toBeNull();
   });
-  it("GET / html renders picks quick buttons, v0.3.0 visual terminal, SVG chart, and compare controls", async () => {
+  it("GET / html renders picks quick buttons, v0.3.1 visual terminal, SVG chart, and compare controls", async () => {
     const html = await (await handleWeb(new Request("https://w.test/"), { sentinel: mk(), x402: { payTo: "", priceUsdc: 0.02 } })).text();
     expect(html).toContain('id="picks"');
     expect(html).toContain("renderPicks");
@@ -397,7 +408,7 @@ describe("live scan -> analyze continuity", () => {
   });
 });
 
-describe("v0.3.0 compare matrix, /compare route, /llms.txt, and x402scan openapi", () => {
+describe("v0.3.1 compare matrix, /compare route, /llms.txt, and x402scan openapi", () => {
   it("Sentinel.compare ranks solid > wash > rug and flags unsafe cohorts", async () => {
     const c = await mkJ().compare([FIXTURE_MINTS.rug, FIXTURE_MINTS.wash, FIXTURE_MINTS.solid]);
     expect(c.attribution).toBe(ATTRIBUTION);
@@ -446,7 +457,7 @@ describe("v0.3.0 compare matrix, /compare route, /llms.txt, and x402scan openapi
     expect(r.status).toBe(200);
     expect(r.headers.get("content-type")).toContain("text/plain");
     const txt = await r.text();
-    expect(txt).toContain("v0.3.0");
+    expect(txt).toContain("v0.3.1");
     expect(txt).toContain("Data by CoinGecko API");
     expect(txt).toContain("/compare?q=");
     expect(txt).toContain("compare_longtail_tokens");
@@ -454,10 +465,10 @@ describe("v0.3.0 compare matrix, /compare route, /llms.txt, and x402scan openapi
     expect(txt).toContain(SOLANA_USDC_MINT);
   });
 
-  it("GET /openapi.json & /.well-known/x402 reflect v0.3.0 and x402scan compliance", async () => {
+  it("GET /openapi.json & /.well-known/x402 reflect v0.3.1 and x402scan compliance", async () => {
     const opts = { sentinel: mk(), x402: { payTo: "BZzBzvG71psSKW9GHovEQvdhoF6hRNVJe6yWEyjYP1k3", priceUsdc: 0.02 } };
     const oa: any = await (await handleWeb(new Request("https://w.test/openapi.json"), opts)).json();
-    expect(oa.info.version).toBe("0.3.0");
+    expect(oa.info.version).toBe("0.3.1");
     expect(oa.paths["/compare"].get.security).toEqual([]);
     expect(oa.paths["/compare"].get.responses["200"].content["application/json"].schema.required).toEqual(
       expect.arrayContaining(["attribution", "count", "matrix", "recommendedPick", "highestRiskWarning"]),
@@ -465,9 +476,11 @@ describe("v0.3.0 compare matrix, /compare route, /llms.txt, and x402scan openapi
     expect(oa.paths["/premium/analyze"].get["x-payment-info"].price.amount).toBe("0.020000");
 
     const wk: any = await (await handleWeb(new Request("https://w.test/.well-known/x402"), opts)).json();
-    expect(wk.version).toBe("0.3.0");
+    expect(wk.version).toBe("0.3.1");
+    expect(wk.resources).toEqual(["https://w.test/premium/analyze"]);
     expect(wk.endpoints.freeCompare).toContain("/compare");
     expect(wk.endpoints.llmsTxt).toBe("/llms.txt");
+    expect(wk.endpoints.premiumDossier).toBe("/premium/analyze?q=<mint>");
   });
 
   it("GET /analyze?demo=1 exposes 3-tier exit probes, paperVsRealRatio, and Memo v2 attestation for visual UI", async () => {
@@ -482,5 +495,172 @@ describe("v0.3.0 compare matrix, /compare route, /llms.txt, and x402scan openapi
     expect(j.exitLiquidity.probes).toHaveLength(3);
     expect(j.attestation.instruction.programId).toBe(MEMO_PROGRAM_ID);
     expect(j.attestation.instruction.keys).toEqual([]);
+  });
+});
+
+describe("v0.3.1 Glama A-grade MCP protocol, x402 resources, backlink & boundary hardening", () => {
+  const opts = () => ({
+    sentinel: mk(),
+    demoSentinel: mkJ(),
+    x402: { payTo: "BZzBzvG71psSKW9GHovEQvdhoF6hRNVJe6yWEyjYP1k3", priceUsdc: 0.02, devMode: true },
+  });
+  const mcpPost = (body: string, o = opts()) =>
+    handleWeb(new Request("https://w.test/mcp", { method: "POST", headers: { "content-type": "application/json" }, body }), o);
+
+  it("returns HTTP 202 with empty body for notifications/initialized and arbitrary notifications/* without id", async () => {
+    const n1 = await mcpPost(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }));
+    expect(n1.status).toBe(202);
+    expect(await n1.text()).toBe("");
+
+    const n2 = await mcpPost(JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 9 } }));
+    expect(n2.status).toBe(202);
+    expect(await n2.text()).toBe("");
+
+    const n3 = await mcpPost(JSON.stringify({ jsonrpc: "2.0", method: "notifications/progress", params: { progress: 1 } }));
+    expect(n3.status).toBe(202);
+    expect(await n3.text()).toBe("");
+  });
+
+  it("supports ping, resources/list, prompts/list, and initialize protocolVersion negotiation", async () => {
+    const o = opts();
+    const ping = await (await mcpPost(JSON.stringify({ jsonrpc: "2.0", id: 10, method: "ping" }), o)).json();
+    expect(ping).toEqual({ jsonrpc: "2.0", id: 10, result: {} });
+
+    const resList = await (await mcpPost(JSON.stringify({ jsonrpc: "2.0", id: 11, method: "resources/list" }), o)).json();
+    expect(resList).toEqual({ jsonrpc: "2.0", id: 11, result: { resources: [] } });
+
+    const prList = await (await mcpPost(JSON.stringify({ jsonrpc: "2.0", id: 12, method: "prompts/list" }), o)).json();
+    expect(prList).toEqual({ jsonrpc: "2.0", id: 12, result: { prompts: [] } });
+
+    const init2503 = await (await mcpPost(JSON.stringify({ jsonrpc: "2.0", id: 13, method: "initialize", params: { protocolVersion: "2025-03-26" } }), o)).json();
+    expect(init2503.result.protocolVersion).toBe("2025-03-26");
+    expect(init2503.result.capabilities).toEqual({ tools: { listChanged: false } });
+    expect(init2503.result.serverInfo.version).toBe("0.3.1");
+
+    const init2511 = await (await mcpPost(JSON.stringify({ jsonrpc: "2.0", id: 14, method: "initialize", params: { protocolVersion: "2025-11-25" } }), o)).json();
+    expect(init2511.result.protocolVersion).toBe("2025-11-25");
+
+    const unknownMethod = await (await mcpPost(JSON.stringify({ jsonrpc: "2.0", id: 15, method: "unknown/method" }), o)).json();
+    expect(unknownMethod.error.code).toBe(-32601);
+  });
+
+  it("returns JSON-RPC -32700 Parse error on invalid JSON (never HTTP 500) and -32600 on invalid requests", async () => {
+    const badJson = await mcpPost("{broken json");
+    expect(badJson.status).toBe(400);
+    const badBody = await badJson.json();
+    expect(badBody).toEqual({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
+
+    const emptyBody = await mcpPost("");
+    expect(emptyBody.status).toBe(400);
+    expect((await emptyBody.json()).error.code).toBe(-32700);
+
+    const arrBody = await mcpPost("[]");
+    expect(arrBody.status).toBe(400);
+    expect((await arrBody.json()).error.code).toBe(-32600);
+
+    const noMethod = await mcpPost(JSON.stringify({ jsonrpc: "2.0", id: 1 }));
+    expect(noMethod.status).toBe(400);
+    expect((await noMethod.json()).error.code).toBe(-32600);
+
+    const getMcp = await handleWeb(new Request("https://w.test/mcp", { method: "GET" }), opts());
+    expect(getMcp.status).toBe(405);
+    expect(getMcp.headers.get("allow")).toContain("POST");
+  });
+
+  it("exposes title, Glama-grade schema bounds, and standard read-only annotations on all 3 MCP tools", async () => {
+    const res = await (await mcpPost(JSON.stringify({ jsonrpc: "2.0", id: 20, method: "tools/list" }))).json();
+    expect(res.result.tools).toHaveLength(3);
+    for (const t of res.result.tools) {
+      expect(t.title).toBeTruthy();
+      expect(t.description).toContain("Data by CoinGecko API");
+      expect(t.description).not.toMatch(/^Free\b/i);
+      expect(t.inputSchema.additionalProperties).toBe(false);
+      expect(t.annotations).toEqual({
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      });
+    }
+    const scanTool = res.result.tools.find((t: any) => t.name === "scan_longtail");
+    expect(scanTool.inputSchema.properties.limit).toMatchObject({ type: "integer", minimum: 1, maximum: 50, default: 10 });
+  });
+
+  it("enforces 405 on POST /premium/analyze, 402-before-validation without header, and validates q before facilitator verify when header present", async () => {
+    let verifyCalls = 0;
+    const o = {
+      sentinel: mk(),
+      demoSentinel: mkJ(),
+      x402: {
+        payTo: "BZzBzvG71psSKW9GHovEQvdhoF6hRNVJe6yWEyjYP1k3",
+        priceUsdc: 0.02,
+        facilitatorUrl: "https://facilitator.test",
+        fetchFn: (async () => {
+          verifyCalls += 1;
+          return new Response(JSON.stringify({ isValid: true }), { status: 200 });
+        }) as typeof fetch,
+      },
+    };
+    const wk: any = await (await handleWeb(new Request("https://example.workers.dev/.well-known/x402"), o)).json();
+    expect(wk.resources).toEqual(["https://example.workers.dev/premium/analyze"]);
+    expect(wk.endpoints).toMatchObject({
+      freeScan: "/scan",
+      freeAnalyze: "/analyze?q=<mint>",
+      freeCompare: "/compare?q=<mint1>,<mint2>",
+      premiumDossier: "/premium/analyze?q=<mint>",
+      mcp: "/mcp",
+    });
+
+    // POST to GET-only routes must return 405 with Allow header (so x402-endpoint-auditor falls back to GET)
+    const postPrem = await handleWeb(new Request("https://example.workers.dev/premium/analyze", { method: "POST" }), o);
+    expect(postPrem.status).toBe(405);
+    expect(postPrem.headers.get("allow")).toContain("GET");
+    expect((await handleWeb(new Request("https://example.workers.dev/scan", { method: "POST" }), o)).status).toBe(405);
+
+    // Unpaid probe without ?q= returns 402 immediately with zero facilitator call
+    const unpaidNoQ = await handleWeb(new Request("https://example.workers.dev/premium/analyze"), o);
+    expect(unpaidNoQ.status).toBe(402);
+    expect(unpaidNoQ.headers.get("PAYMENT-REQUIRED")).toBeTruthy();
+    expect(verifyCalls).toBe(0);
+
+    // Paid header without ?q= returns 400 BEFORE calling external facilitator /verify
+    const paidNoQ = await handleWeb(
+      new Request("https://example.workers.dev/premium/analyze", { headers: { "x-payment": "signed-token" } }),
+      o,
+    );
+    expect(paidNoQ.status).toBe(400);
+    expect(verifyCalls).toBe(0);
+  });
+
+  it("includes exact Glama connector backlink in GET / HTML footer", async () => {
+    const html = await (await handleWeb(new Request("https://w.test/"), opts())).text();
+    expect(html).toContain('<a href="https://glama.ai/mcp/connectors/io.github.xgbtxy/coingecko-longtail-agent"');
+    expect(html).toContain("Glama MCP Connector");
+    expect(html).toContain("Data by CoinGecko API");
+  });
+
+  it("handles boundary inputs gracefully without HTTP 500 across HTTP, MCP, and Jupiter", async () => {
+    const o = opts();
+    // Empty / whitespace / overly long / control char queries return 400
+    expect((await handleWeb(new Request("https://w.test/analyze?q=%20%20%20"), o)).status).toBe(400);
+    expect((await handleWeb(new Request(`https://w.test/analyze?q=${"a".repeat(200)}`), o)).status).toBe(400);
+    expect((await handleWeb(new Request("https://w.test/analyze?q=abc%00def"), o)).status).toBe(400);
+    // Unknown query returns 404 (not 500)
+    expect((await handleWeb(new Request("https://w.test/analyze?q=totally_unknown_token_xyz"), o)).status).toBe(404);
+    // Invalid / out-of-range scan limits clamp cleanly
+    expect((await handleWeb(new Request("https://w.test/scan?limit=notanumber"), o)).status).toBe(200);
+    expect((await handleWeb(new Request("https://w.test/scan?limit=-5"), o)).status).toBe(200);
+    expect((await handleWeb(new Request("https://w.test/scan?limit=99999"), o)).status).toBe(200);
+    // MCP tools/call with empty target returns -32602; unknown query returns MCP isError: true
+    const emptyArg = await (await mcpPost(JSON.stringify({ jsonrpc: "2.0", id: 30, method: "tools/call", params: { name: "analyze_token", arguments: { target: "   " } } }), o)).json();
+    expect(emptyArg.error.code).toBe(-32602);
+    const missingPool = await (await mcpPost(JSON.stringify({ jsonrpc: "2.0", id: 31, method: "tools/call", params: { name: "analyze_token", arguments: { target: "zzzzzz" } } }), o)).json();
+    expect(missingPool.result.isError).toBe(true);
+    expect(missingPool.result.content[0].text).toContain("Data by CoinGecko API");
+    // Jupiter extreme price / huge decimals never throws
+    const jup = new JupiterClient({ fetchFn: (async () => new Response("{}", { status: 400 })) as typeof fetch });
+    const extreme = await jup.simulateExit(FIXTURE_MINTS.solid, 999, 1e-308);
+    expect(extreme.probes).toHaveLength(3);
+    expect(extreme.probes.every((p) => !p.route && p.error === "invalid swap amount")).toBe(true);
   });
 });

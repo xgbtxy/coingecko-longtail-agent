@@ -38,9 +38,12 @@ export function scoreRisk(pool: Pool, mint: MintInfo | null, now = Date.now()): 
 
   let ageHours: number | null = null;
   if (pool.createdAt) {
-    ageHours = (now - Date.parse(pool.createdAt)) / 3_600_000;
-    if (ageHours < 24) add("NEW_POOL", "medium", `Pool is only ${ageHours.toFixed(1)}h old`, 10);
-    else if (ageHours < 24 * 7) add("YOUNG_POOL", "low", `Pool is ${(ageHours / 24).toFixed(1)} days old`, 4);
+    const ts = Date.parse(pool.createdAt);
+    if (Number.isFinite(ts)) {
+      ageHours = Math.max(0, (now - ts) / 3_600_000);
+      if (ageHours < 24) add("NEW_POOL", "medium", `Pool is only ${ageHours.toFixed(1)}h old`, 10);
+      else if (ageHours < 24 * 7) add("YOUNG_POOL", "low", `Pool is ${(ageHours / 24).toFixed(1)} days old`, 4);
+    }
   }
 
   if (mint) {

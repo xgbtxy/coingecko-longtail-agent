@@ -5,7 +5,7 @@ import { scoreRisk } from "./risk.js";
 import { JupiterClient, exitFlag } from "./jupiter.js";
 import { buildAttestation } from "./memo.js";
 
-const usd = (n: number | null) => (n === null ? "n/a" : n >= 1 ? "$" + Math.round(n).toLocaleString("en-US") : "$" + n.toPrecision(3));
+const usd = (n: number | null) => (n === null || !Number.isFinite(n) ? "n/a" : n === 0 ? "$0" : n >= 1 ? "$" + Math.round(n).toLocaleString("en-US") : "$" + n.toPrecision(3));
 
 export function verdictFor(r: RiskReport): string {
   if (r.level === "CRITICAL") return "AVOID - multiple severe red flags (rug / manipulation profile).";
@@ -79,34 +79,41 @@ export class Sentinel {
     return pools;
   }
 
-  private async resolve(target: string): Promise<{ mint: string; pools: Pool[] }> {
+  private async resolve(target: string, depth = 0): Promise<{ mint: string; pools: Pool[] }> {
+    const clean = target.trim();
+    if (!clean) throw new Error("Target mint or query is required");
+    if (clean.length > 128 || /[\x00-\x1f\x7f]/.test(clean)) throw new Error("Invalid target query");
     const limited = (e: unknown) => /HTTP (401|403|429)/.test(e instanceof Error ? e.message : String(e));
-    if (isSolanaAddress(target)) {
+    if (isSolanaAddress(clean)) {
       let err: unknown;
       try {
-        const pools = await this.deps.cg.tokenPools(target);
-        if (pools.length) return { mint: target, pools: this.remember(pools) };
+        const pools = await this.deps.cg.tokenPools(clean);
+        if (pools.length) return { mint: clean, pools: this.remember(pools) };
       } catch (e) { if (!limited(e)) throw e; err = e; }
-      const cached = this.seenPools.get(target);
-      if (cached?.length) return { mint: target, pools: cached };
+      const cached = this.seenPools.get(clean);
+      if (cached?.length) return { mint: clean, pools: cached };
       for (const fn of [() => this.deps.cg.newPools(), () => this.deps.cg.trendingPools()]) {
         try {
-          const hit = this.remember(await fn()).filter((p) => p.mint === target);
-          if (hit.length) return { mint: target, pools: this.seenPools.get(target)! };
+          const hit = this.remember(await fn()).filter((p) => p.mint === clean);
+          if (hit.length) return { mint: clean, pools: this.seenPools.get(clean)! };
         } catch (e) { if (!limited(e)) throw e; err ??= e; }
       }
       if (err) throw err;
-      return { mint: target, pools: [] };
+      return { mint: clean, pools: [] };
     }
     let found: Pool[];
-    try { found = this.remember(await this.deps.cg.search(target)); } catch (e) {
+    try { found = this.remember(await this.deps.cg.search(clean)); } catch (e) {
       if (!limited(e)) throw e;
-      const q = target.toLowerCase();
+      const q = clean.toLowerCase();
       found = [...this.seenPools.values()].flat().filter((p) => p.name.toLowerCase().includes(q));
       if (!found.length) throw e;
     }
-    if (!found.length) throw new Error(`No Solana pool found for query "${target}"`);
-    return this.resolve(found[0].mint);
+    if (!found.length) throw new Error(`No Solana pool found for query "${clean}"`);
+    const topMint = found[0].mint;
+    if (depth >= 1 || !isSolanaAddress(topMint)) {
+      return { mint: topMint, pools: found.filter((p) => p.mint === topMint) };
+    }
+    return this.resolve(topMint, depth + 1);
   }
 
   async analyze(target: string, mode: "free" | "premium" = "free"): Promise<Dossier> {
@@ -141,6 +148,7 @@ export class Sentinel {
 
   /** Discover new + trending long-tail pools and rank by risk-adjusted opportunity. */
   async scan(limit = 10, minLiquidityUsd = 1_000) {
+    const safeLimit = Number.isFinite(limit) ? Math.min(50, Math.max(1, Math.trunc(limit))) : 10;
     const [fresh, trending] = await Promise.all([this.deps.cg.newPools(), this.deps.cg.trendingPools()]);
     this.remember([...fresh, ...trending]);
     const uniq = new Map<string, Pool>();
@@ -148,9 +156,9 @@ export class Sentinel {
     const now = (this.deps.now?.() ?? new Date()).getTime();
     const rows = [...uniq.values()].filter((p) => p.liquidityUsd >= minLiquidityUsd).map((pool) => {
       const risk = scoreRisk(pool, null, now);
-      const opportunity = Math.max(0, Math.round(Math.min(100, Math.log10(1 + pool.volume24hUsd) * 12 + Math.max(0, pool.priceChange24hPct) / 10) - risk.score * 0.6));
+      const opportunity = Math.max(0, Math.round(Math.min(100, Math.log10(1 + Math.max(0, pool.volume24hUsd)) * 12 + Math.max(0, pool.priceChange24hPct) / 10) - risk.score * 0.6));
       return { name: pool.name, mint: pool.mint, liquidityUsd: pool.liquidityUsd, volume24hUsd: pool.volume24hUsd, riskScore: risk.score, level: risk.level, anomalyScore: risk.anomalyScore, opportunity };
-    }).sort((a, b) => b.opportunity - a.opportunity).slice(0, limit);
+    }).sort((a, b) => b.opportunity - a.opportunity).slice(0, safeLimit);
     return { attribution: ATTRIBUTION, generatedAt: new Date(now).toISOString(), count: rows.length, results: rows };
   }
 

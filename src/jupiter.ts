@@ -22,9 +22,19 @@ export class JupiterClient {
 
   private async probe(mint: string, decimals: number, priceUsd: number, sellUsd: number): Promise<ExitProbe> {
     const base: ExitProbe = { sellUsd, route: false, outUsd: null, slippagePct: null, priceImpactPct: null, error: null };
-    if (!(priceUsd > 0)) return { ...base, error: "no spot price" };
-    const amount = BigInt(Math.max(1, Math.floor((sellUsd / priceUsd) * 10 ** decimals)));
-    const url = `${this.baseUrl}?inputMint=${mint}&outputMint=${SOLANA_USDC_MINT}&amount=${amount}&slippageBps=50`;
+    if (!Number.isFinite(priceUsd) || !(priceUsd > 0) || !Number.isFinite(sellUsd) || !(sellUsd > 0)) {
+      return { ...base, error: "no spot price" };
+    }
+    const dec = Number.isInteger(decimals) && decimals >= 0 && decimals <= 18 ? decimals : 6;
+    const rawAmount = Math.floor((sellUsd / priceUsd) * 10 ** dec);
+    if (!Number.isFinite(rawAmount) || rawAmount < 0) return { ...base, error: "invalid swap amount" };
+    let amount: bigint;
+    try {
+      amount = BigInt(Math.max(1, rawAmount));
+    } catch {
+      return { ...base, error: "invalid swap amount" };
+    }
+    const url = `${this.baseUrl}?inputMint=${encodeURIComponent(mint)}&outputMint=${SOLANA_USDC_MINT}&amount=${amount}&slippageBps=50`;
     const ctl = new AbortController();
     const t = setTimeout(() => ctl.abort(), this.timeoutMs);
     try {
@@ -33,6 +43,7 @@ export class JupiterClient {
       const j = (await res.json()) as { outAmount?: string; priceImpactPct?: string; error?: string };
       if (!j.outAmount) return { ...base, error: j.error ?? "no route" };
       const outUsd = Number(j.outAmount) / 1e6;
+      if (!Number.isFinite(outUsd) || outUsd < 0) return { ...base, error: "invalid quote amount" };
       const slippagePct = Math.max(0, (1 - outUsd / sellUsd) * 100);
       const pi = j.priceImpactPct !== undefined ? Number(j.priceImpactPct) * 100 : null;
       return { ...base, route: true, outUsd, slippagePct, priceImpactPct: pi !== null && Number.isFinite(pi) ? pi : null };
