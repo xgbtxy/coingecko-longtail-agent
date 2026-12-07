@@ -1,4 +1,4 @@
-import type { DataSource, Pool } from "./types.js";
+import type { DataSource, OhlcvCandle, Pool, TokenIntel, TradeForensics } from "./types.js";
 import { CANONICAL_SOLANA_MINTS, DexScreenerClient } from "./dexscreener.js";
 
 export type FetchFn = typeof fetch;
@@ -20,6 +20,12 @@ export interface PoolsResult {
   fallbackNotice?: string;
 }
 
+export interface AuxResult<T> {
+  data: T | null;
+  dataSource: DataSource;
+  endpoint: string;
+}
+
 interface EdgeCacheLike {
   match(request: Request | string): Promise<Response | undefined>;
   put(request: Request | string, response: Response): Promise<void>;
@@ -33,6 +39,7 @@ function getEdgeCache(): EdgeCacheLike | null {
 
 const num = (v: unknown): number => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const numOrNull = (v: unknown): number | null => { if (v === null || v === undefined || v === "") return null; const n = Number(v); return Number.isFinite(n) ? n : null; };
+const strOrNull = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
 const isFallbackStatus = (s: number): boolean => s === 401 || s === 403 || s === 429 || s >= 500;
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -61,6 +68,142 @@ export function parsePool(item: any): Pool | null {
   };
 }
 
+export function normalizeHoneypot(raw: unknown): "yes" | "no" | "unknown" {
+  if (raw === true) return "yes";
+  if (raw === false) return "no";
+  if (typeof raw === "string") {
+    const v = raw.trim().toLowerCase();
+    if (v === "yes" || v === "true") return "yes";
+    if (v === "no" || v === "false") return "no";
+  }
+  return "unknown";
+}
+
+export function parseTokenIntel(mint: string, json: any): TokenIntel | null {
+  const a = json?.data?.attributes;
+  if (!a || typeof a !== "object" || Array.isArray(a)) return null;
+  const websites = Array.isArray(a.websites)
+    ? a.websites.filter((w: unknown): w is string => typeof w === "string" && w.trim().length > 0)
+    : [];
+  const categories = Array.isArray(a.categories)
+    ? a.categories.filter((c: unknown): c is string => typeof c === "string" && c.trim().length > 0)
+    : [];
+  const lp = a.launchpad_details && typeof a.launchpad_details === "object" && !Array.isArray(a.launchpad_details)
+    ? {
+        completed: Boolean(a.launchpad_details.completed),
+        graduationPct: numOrNull(a.launchpad_details.graduation_percentage),
+        migratedPool: strOrNull(a.launchpad_details.migrated_destination_pool_address),
+      }
+    : null;
+  const dist = a.holders?.distribution_percentage;
+  return {
+    mint: strOrNull(a.address) ?? mint,
+    name: strOrNull(a.name),
+    symbol: strOrNull(a.symbol),
+    coingeckoCoinId: strOrNull(a.coingecko_coin_id),
+    gtScore: numOrNull(a.gt_score),
+    gtVerified: Boolean(a.gt_verified),
+    isHoneypot: normalizeHoneypot(a.is_honeypot),
+    developerAddress: strOrNull(a.developer_address),
+    developerHoldingPct: numOrNull(a.developer_holding_percentage),
+    holdersCount: numOrNull(a.holders?.count),
+    holdersTop10Pct: numOrNull(dist?.top_10),
+    holdersRestPct: numOrNull(dist?.rest),
+    websites,
+    twitterHandle: strOrNull(a.twitter_handle),
+    telegramHandle: strOrNull(a.telegram_handle),
+    discordUrl: strOrNull(a.discord_url),
+    categories,
+    launchpad: lp,
+  };
+}
+
+export function parseOhlcvCandles(json: any): OhlcvCandle[] {
+  const rawList = json?.data?.attributes?.ohlcv_list;
+  if (!Array.isArray(rawList)) return [];
+  const byTs = new Map<number, OhlcvCandle>();
+  for (const row of rawList) {
+    if (!Array.isArray(row) || row.length < 6) continue;
+    const timestamp = Number(row[0]);
+    const open = Number(row[1]);
+    const high = Number(row[2]);
+    const low = Number(row[3]);
+    const close = Number(row[4]);
+    const volumeUsd = Number(row[5]);
+    if (![timestamp, open, high, low, close, volumeUsd].every(Number.isFinite)) continue;
+    byTs.set(timestamp, { timestamp, open, high, low, close, volumeUsd: Math.max(0, volumeUsd) });
+  }
+  return [...byTs.values()].sort((a, b) => a.timestamp - b.timestamp);
+}
+
+export function parseTradeForensics(json: any): TradeForensics | null {
+  const rows = json?.data;
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+  const tradeRows = rows.filter((r: any) => r?.attributes && (typeof r.attributes.kind === "string" || typeof r.attributes.tx_from_address === "string"));
+  if (tradeRows.length === 0) return null;
+
+  const wallets = new Map<string, { buys: number; sells: number; vol: number }>();
+  let buyCount = 0;
+  let sellCount = 0;
+  let buyVolumeUsd = 0;
+  let sellVolumeUsd = 0;
+  let anomalousTrades = 0;
+  let sampleTxHash: string | null = null;
+
+  for (const r of tradeRows) {
+    const a = r.attributes;
+    const kind = String(a.kind ?? "").toLowerCase();
+    const vol = Math.max(0, num(a.volume_in_usd));
+    const addr = strOrNull(a.tx_from_address);
+    if (!sampleTxHash && typeof a.tx_hash === "string" && a.tx_hash) sampleTxHash = a.tx_hash;
+    if (a.is_anomalous === true) anomalousTrades++;
+    if (kind === "buy") {
+      buyCount++;
+      buyVolumeUsd += vol;
+    } else if (kind === "sell") {
+      sellCount++;
+      sellVolumeUsd += vol;
+    }
+    if (addr) {
+      const w = wallets.get(addr) ?? { buys: 0, sells: 0, vol: 0 };
+      if (kind === "buy") w.buys++;
+      else if (kind === "sell") w.sells++;
+      w.vol += vol;
+      wallets.set(addr, w);
+    }
+  }
+
+  let pingPongWallets = 0;
+  let topWalletAddress: string | null = null;
+  let topWalletVol = 0;
+  for (const [addr, w] of wallets.entries()) {
+    if (w.buys > 0 && w.sells > 0) pingPongWallets++;
+    if (w.vol > topWalletVol) {
+      topWalletVol = w.vol;
+      topWalletAddress = addr;
+    }
+  }
+  const totalVol = buyVolumeUsd + sellVolumeUsd;
+  const topWalletVolumeSharePct = totalVol > 0 && topWalletAddress
+    ? Math.round((topWalletVol / totalVol) * 10000) / 100
+    : null;
+
+  return {
+    sampledTrades: tradeRows.length,
+    uniqueWallets: wallets.size,
+    buyCount,
+    sellCount,
+    buyVolumeUsd: Math.round(buyVolumeUsd * 100) / 100,
+    sellVolumeUsd: Math.round(sellVolumeUsd * 100) / 100,
+    netOrderFlowUsd: Math.round((buyVolumeUsd - sellVolumeUsd) * 100) / 100,
+    pingPongWallets,
+    topWalletAddress,
+    topWalletVolumeSharePct,
+    anomalousTrades,
+    sampleTxHash,
+  };
+}
+
 export class CoinGeckoClient {
   private f: FetchFn;
   private base: string;
@@ -74,6 +217,7 @@ export class CoinGeckoClient {
   private timeoutMs: number;
   private dex: DexScreenerClient;
   private cache = new Map<string, { exp: number; data: PoolsResult }>();
+  private auxCache = new Map<string, { exp: number; data: { payload: any; dataSource: DataSource } }>();
   private headers: Record<string, string> = { accept: "application/json" };
 
   constructor(cfg: CGConfig = {}) {
@@ -88,13 +232,13 @@ export class CoinGeckoClient {
     this.cacheNamespace = `${pro ? "pro" : "demo"}-${this.hasKey ? "keyed" : "keyless"}`;
     this.timeoutMs = cfg.timeoutMs ?? (cfg.fetchFn ? 0 : 8000);
     this.base = cfg.baseUrl ?? (pro ? "https://pro-api.coingecko.com/api/v3/onchain" : "https://api.coingecko.com/api/v3/onchain");
-    if (!cfg.baseUrl) this.headers["user-agent"] = "coingecko-longtail-agent/0.3.2";
+    if (!cfg.baseUrl) this.headers["user-agent"] = "coingecko-longtail-agent/0.4.0";
     if (cfg.apiKey) this.headers[pro ? "x-cg-pro-api-key" : "x-cg-demo-api-key"] = cfg.apiKey;
     this.dex = new DexScreenerClient({ fetchFn: this.f, timeoutMs: this.timeoutMs || 8000 });
   }
 
   private edgeKey(key: string): string {
-    return `https://cache.coingecko-longtail-agent.internal/v0.3.2/${this.cacheNamespace}/${encodeURIComponent(key)}`;
+    return `https://cache.coingecko-longtail-agent.internal/v0.4.0/${this.cacheNamespace}/${encodeURIComponent(key)}`;
   }
 
   private async readCache(key: string): Promise<PoolsResult | null> {
@@ -156,6 +300,95 @@ export class CoinGeckoClient {
 
   private pools(json: any): Pool[] {
     return ((json?.data ?? []) as any[]).map(parsePool).filter((p): p is Pool => p !== null);
+  }
+
+  private async fetchAuxJson(path: string): Promise<{ payload: any; dataSource: DataSource } | null> {
+    const cacheKey = `aux:${path}`;
+    if (this.ttlMs > 0) {
+      const hit = this.auxCache.get(cacheKey);
+      if (hit && hit.exp > Date.now()) return hit.data;
+      if (this.useEdgeCache) {
+        const edge = getEdgeCache();
+        if (edge) {
+          try {
+            const cached = await edge.match(this.edgeKey(cacheKey));
+            if (cached && cached.ok) {
+              const parsed = (await cached.json()) as { payload: any; dataSource: DataSource };
+              if (parsed && typeof parsed.dataSource === "string") {
+                this.auxCache.set(cacheKey, { exp: Date.now() + this.ttlMs, data: parsed });
+                return parsed;
+              }
+            }
+          } catch { /* ignore */ }
+        }
+      }
+    }
+
+    const saveAux = async (payload: any, dataSource: DataSource) => {
+      const entry = { payload, dataSource };
+      if (this.ttlMs > 0) {
+        this.auxCache.set(cacheKey, { exp: Date.now() + this.ttlMs, data: entry });
+        if (this.useEdgeCache) {
+          const edge = getEdgeCache();
+          if (edge) {
+            try {
+              const maxAge = Math.max(1, Math.round(this.ttlMs / 1000));
+              await edge.put(
+                this.edgeKey(cacheKey),
+                new Response(JSON.stringify(entry), {
+                  status: 200,
+                  headers: { "content-type": "application/json", "cache-control": `public, max-age=${maxAge}` },
+                }),
+              );
+            } catch { /* ignore */ }
+          }
+        }
+      }
+      return entry;
+    };
+
+    let status: number | null = null;
+    try {
+      const res = await this.fetchWithTimeout(this.base + path, { headers: this.headers });
+      if (res.ok) return await saveAux(await res.json(), this.defaultSource);
+      status = res.status;
+      if (status === 404) return null;
+    } catch {
+      status = null;
+    }
+
+    if (!this.customBase && (status === null || isFallbackStatus(status))) {
+      try {
+        const fb = await this.fetchWithTimeout("https://api.geckoterminal.com/api/v2" + path, {
+          headers: { accept: "application/json" },
+        });
+        if (fb.ok) return await saveAux(await fb.json(), "geckoterminal-v2");
+      } catch { /* graceful degradation */ }
+    }
+    return null;
+  }
+
+  async tokenInfoMeta(mint: string): Promise<AuxResult<TokenIntel>> {
+    const endpoint = `/networks/solana/tokens/${encodeURIComponent(mint)}/info`;
+    const res = await this.fetchAuxJson(endpoint);
+    if (!res) return { data: null, dataSource: this.defaultSource, endpoint };
+    return { data: parseTokenIntel(mint, res.payload), dataSource: res.dataSource, endpoint };
+  }
+
+  async poolOhlcvMeta(poolAddress: string, limit = 12): Promise<AuxResult<OhlcvCandle[]>> {
+    const safeLimit = Math.min(48, Math.max(2, Math.trunc(limit)));
+    const endpoint = `/networks/solana/pools/${encodeURIComponent(poolAddress)}/ohlcv/hour?limit=${safeLimit}`;
+    const res = await this.fetchAuxJson(endpoint);
+    if (!res) return { data: null, dataSource: this.defaultSource, endpoint };
+    const candles = parseOhlcvCandles(res.payload);
+    return { data: candles.length ? candles : null, dataSource: res.dataSource, endpoint };
+  }
+
+  async poolTradesMeta(poolAddress: string): Promise<AuxResult<TradeForensics>> {
+    const endpoint = `/networks/solana/pools/${encodeURIComponent(poolAddress)}/trades`;
+    const res = await this.fetchAuxJson(endpoint);
+    if (!res) return { data: null, dataSource: this.defaultSource, endpoint };
+    return { data: parseTradeForensics(res.payload), dataSource: res.dataSource, endpoint };
   }
 
   private async fetchPools(

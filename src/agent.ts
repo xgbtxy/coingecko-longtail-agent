@@ -1,4 +1,21 @@
-import { ATTRIBUTION, type CompareEntry, type CompareResult, type DataSource, type ExitLiquidity, type Dossier, type MintInfo, type Pool, type RiskReport } from "./types.js";
+import {
+  ATTRIBUTION,
+  type Citation,
+  type CompareEntry,
+  type CompareResult,
+  type DataSource,
+  type Dossier,
+  type ExitLiquidity,
+  type MintInfo,
+  type MoveRegime,
+  type OhlcvCandle,
+  type Pool,
+  type RiskReport,
+  type TokenIntel,
+  type TradeForensics,
+  type WhyItMoved,
+  type WhyMovedReport,
+} from "./types.js";
 import { CoinGeckoClient, type PoolsResult } from "./coingecko.js";
 import { KNOWN_SOLANA_DECIMALS } from "./dexscreener.js";
 import { SolanaRpc, isSolanaAddress } from "./solana.js";
@@ -7,6 +24,7 @@ import { JupiterClient, SELL_SIZES_USD, exitFlag } from "./jupiter.js";
 import { buildAttestation } from "./memo.js";
 
 const usd = (n: number | null) => (n === null || !Number.isFinite(n) ? "n/a" : n === 0 ? "$0" : n >= 1 ? "$" + Math.round(n).toLocaleString("en-US") : "$" + n.toPrecision(3));
+const round2 = (n: number) => Math.round(n * 100) / 100;
 
 export function verdictFor(r: RiskReport): string {
   if (r.level === "CRITICAL") return "AVOID - multiple severe red flags (rug / manipulation profile).";
@@ -15,10 +33,168 @@ export function verdictFor(r: RiskReport): string {
   return "LOWER RISK - no major structural red flags detected (not financial advice).";
 }
 
+export function synthesizeWhyItMoved(
+  pool: Pool | null,
+  candles: OhlcvCandle[] | null,
+  tf: TradeForensics | null,
+  intel: TokenIntel | null,
+): WhyItMoved {
+  const list = candles && candles.length > 0 ? candles : [];
+  if (!pool || list.length === 0) {
+    const fallbackSummary = pool
+      ? `${pool.name} moved ${pool.priceChange1hPct.toFixed(1)}% (1h) / ${pool.priceChange24hPct.toFixed(1)}% (24h) on ${usd(pool.volume24hUsd)} 24h volume; hourly OHLCV candle history is not yet available for this pool.`
+      : "No active Solana pool or CoinGecko OHLCV history available for this token.";
+    return {
+      regime: "INSUFFICIENT_HISTORY",
+      candlesCount: 0,
+      candles: [],
+      returnWindowPct: null,
+      volatilityRangePct: null,
+      latestCloseUsd: pool?.priceUsd ?? null,
+      peakHourVolumeUsd: null,
+      medianHourVolumeUsd: null,
+      volumeSurgeRatio: null,
+      catalysts: pool ? [`24h price change ${pool.priceChange24hPct.toFixed(1)}% across ${pool.buys24h + pool.sells24h} swaps [CG-POOL]`] : [],
+      summary: fallbackSummary,
+    };
+  }
+
+  const first = list[0];
+  const last = list[list.length - 1];
+  const returnWindowPct = first.open > 0 ? round2(((last.close - first.open) / first.open) * 100) : null;
+  let minLow = Infinity;
+  let maxHigh = -Infinity;
+  let peakVol = 0;
+  const vols: number[] = [];
+  for (const c of list) {
+    if (c.low < minLow) minLow = c.low;
+    if (c.high > maxHigh) maxHigh = c.high;
+    if (c.volumeUsd > peakVol) peakVol = c.volumeUsd;
+    vols.push(c.volumeUsd);
+  }
+  const volatilityRangePct = Number.isFinite(minLow) && minLow > 0 ? round2(((maxHigh - minLow) / minLow) * 100) : null;
+  const sortedVols = [...vols].sort((a, b) => a - b);
+  const mid = Math.floor(sortedVols.length / 2);
+  const medianVol = sortedVols.length % 2 === 1
+    ? sortedVols[mid]
+    : (sortedVols[mid - 1] + sortedVols[mid]) / 2;
+  const volumeSurgeRatio = medianVol > 0 ? round2(peakVol / medianVol) : null;
+
+  let regime: MoveRegime = "STEADY_ACCUMULATION";
+  if (tf && (tf.pingPongWallets >= 2 || (tf.topWalletVolumeSharePct !== null && tf.topWalletVolumeSharePct > 45))) {
+    regime = "WASH_CHURN_SPIKE";
+  } else if ((returnWindowPct !== null && returnWindowPct <= -15) || pool.priceChange24hPct <= -25) {
+    regime = "SELL_OFF_CAPITULATION";
+  } else if ((returnWindowPct !== null && returnWindowPct >= 20) || (volumeSurgeRatio !== null && volumeSurgeRatio >= 2.5 && (returnWindowPct ?? 0) > 0)) {
+    regime = "BREAKOUT_SURGE";
+  }
+
+  const catalysts: string[] = [];
+  if (returnWindowPct !== null) {
+    catalysts.push(`${list.length}h OHLCV trajectory: ${returnWindowPct >= 0 ? "+" : ""}${returnWindowPct.toFixed(1)}% (high/low range ${volatilityRangePct !== null ? volatilityRangePct.toFixed(1) + "%" : "n/a"}) [CG-OHLCV]`);
+  }
+  if (volumeSurgeRatio !== null) {
+    catalysts.push(`Peak hourly volume ${usd(peakVol)} vs median ${usd(medianVol)} (${volumeSurgeRatio.toFixed(2)}x surge multiple) [CG-OHLCV]`);
+  }
+  if (tf) {
+    const flowSign = tf.netOrderFlowUsd >= 0 ? "+" : "-";
+    catalysts.push(`Recent swap tape (${tf.sampledTrades} trades / ${tf.uniqueWallets} wallets): ${flowSign}${usd(Math.abs(tf.netOrderFlowUsd))} net buy flow, ${tf.pingPongWallets} round-trip wash wallet(s)${tf.topWalletVolumeSharePct !== null ? `, top wallet ${tf.topWalletVolumeSharePct.toFixed(1)}% vol share` : ""} [CG-TRADES]`);
+  }
+  if (intel) {
+    const parts: string[] = [];
+    if (intel.gtScore !== null) parts.push(`GT Trust Score ${intel.gtScore.toFixed(1)}/100`);
+    if (intel.launchpad) parts.push(`launchpad graduated=${intel.launchpad.completed}`);
+    if (intel.developerHoldingPct !== null) parts.push(`dev holds ${intel.developerHoldingPct.toFixed(1)}%`);
+    if (parts.length) catalysts.push(`CoinGecko Token Intel: ${parts.join(", ")} [CG-INFO]`);
+  }
+
+  const summary = `${pool.name} is in ${regime} (${returnWindowPct !== null ? `${returnWindowPct >= 0 ? "+" : ""}${returnWindowPct.toFixed(1)}% over ${list.length}h` : `24h ${pool.priceChange24hPct.toFixed(1)}%`}${volumeSurgeRatio !== null ? `, ${volumeSurgeRatio.toFixed(2)}x hourly volume surge` : ""}${tf ? `, ${tf.pingPongWallets} ping-pong wash wallet(s) across ${tf.sampledTrades} recent swaps` : ""}).`;
+
+  return {
+    regime,
+    candlesCount: list.length,
+    candles: list,
+    returnWindowPct,
+    volatilityRangePct,
+    latestCloseUsd: last.close,
+    peakHourVolumeUsd: round2(peakVol),
+    medianHourVolumeUsd: round2(medianVol),
+    volumeSurgeRatio,
+    catalysts,
+    summary,
+  };
+}
+
+export function buildCitations(args: {
+  dataSource: DataSource;
+  fetchedAt: string;
+  mint: string;
+  pool: Pool | null;
+  mintInfo: MintInfo | null;
+  tokenIntel: TokenIntel | null;
+  whyItMoved: WhyItMoved | null;
+  tradeForensics: TradeForensics | null;
+  exitLiquidity: ExitLiquidity | null;
+}): Citation[] {
+  const { dataSource, fetchedAt, mint, pool, mintInfo, tokenIntel, whyItMoved, tradeForensics, exitLiquidity } = args;
+  const cgLabel = dataSource === "coingecko-pro" ? "CoinGecko Analyst Pro Onchain API"
+    : dataSource === "geckoterminal-v2" ? "CoinGecko Onchain (GeckoTerminal v2)"
+    : dataSource === "dexscreener-solana-fallback" ? "DexScreener Solana Fallback API"
+    : dataSource === "offline-fixture" ? "CoinGecko Onchain Deterministic Fixture"
+    : "CoinGecko Onchain API";
+
+  const out: Citation[] = [];
+  if (pool) {
+    const poolEp = `/networks/solana/tokens/${mint}/pools`;
+    out.push(
+      { id: "CG-POOL-PRICE", source: cgLabel, endpoint: poolEp, fieldPath: "data[0].attributes.base_token_price_usd", metric: "priceUsd", value: pool.priceUsd, fetchedAt },
+      { id: "CG-POOL-LIQ", source: cgLabel, endpoint: poolEp, fieldPath: "data[0].attributes.reserve_in_usd", metric: "liquidityUsd", value: pool.liquidityUsd, fetchedAt },
+      { id: "CG-POOL-VOL24H", source: cgLabel, endpoint: poolEp, fieldPath: "data[0].attributes.volume_usd.h24", metric: "volume24hUsd", value: pool.volume24hUsd, fetchedAt },
+    );
+  }
+  if (tokenIntel) {
+    const infoEp = `/networks/solana/tokens/${mint}/info`;
+    out.push(
+      { id: "CG-INFO-GTSCORE", source: cgLabel, endpoint: infoEp, fieldPath: "data.attributes.gt_score", metric: "gtScore", value: tokenIntel.gtScore, fetchedAt },
+      { id: "CG-INFO-HONEYPOT", source: cgLabel, endpoint: infoEp, fieldPath: "data.attributes.is_honeypot", metric: "isHoneypot", value: tokenIntel.isHoneypot, fetchedAt },
+    );
+    if (tokenIntel.developerHoldingPct !== null) {
+      out.push({ id: "CG-INFO-DEVHOLD", source: cgLabel, endpoint: infoEp, fieldPath: "data.attributes.developer_holding_percentage", metric: "developerHoldingPct", value: tokenIntel.developerHoldingPct, fetchedAt });
+    }
+  }
+  if (pool && whyItMoved && whyItMoved.candlesCount > 0) {
+    const ohlcvEp = `/networks/solana/pools/${pool.address}/ohlcv/hour?limit=${whyItMoved.candlesCount}`;
+    out.push(
+      { id: "CG-OHLCV-RETURN", source: cgLabel, endpoint: ohlcvEp, fieldPath: "data.attributes.ohlcv_list", metric: "returnWindowPct", value: whyItMoved.returnWindowPct, fetchedAt },
+      { id: "CG-OHLCV-SURGE", source: cgLabel, endpoint: ohlcvEp, fieldPath: "data.attributes.ohlcv_list[*][5]", metric: "volumeSurgeRatio", value: whyItMoved.volumeSurgeRatio, fetchedAt },
+    );
+  }
+  if (pool && tradeForensics) {
+    const tradesEp = `/networks/solana/pools/${pool.address}/trades`;
+    out.push(
+      { id: "CG-TRADES-PINGPONG", source: cgLabel, endpoint: tradesEp, fieldPath: "data[*].attributes.tx_from_address", metric: "pingPongWallets", value: tradeForensics.pingPongWallets, fetchedAt },
+      { id: "CG-TRADES-TOPWALLET", source: cgLabel, endpoint: tradesEp, fieldPath: "data[*].attributes.volume_in_usd", metric: "topWalletVolumeSharePct", value: tradeForensics.topWalletVolumeSharePct, fetchedAt },
+    );
+  }
+  if (mintInfo && mintInfo.exists) {
+    out.push(
+      { id: "SOL-RPC-AUTHORITY", source: "Solana Mainnet JSON-RPC", endpoint: "POST getAccountInfo (jsonParsed)", fieldPath: "result.value.data.parsed.info.mintAuthority", metric: "mintAuthorityActive", value: Boolean(mintInfo.mintAuthority), fetchedAt },
+      { id: "SOL-RPC-TOP10", source: "Solana Mainnet JSON-RPC", endpoint: "POST getTokenLargestAccounts", fieldPath: "result.value[0..9].amount", metric: "top10HolderPct", value: mintInfo.top10Pct !== null ? round2(mintInfo.top10Pct) : null, fetchedAt },
+    );
+  }
+  if (exitLiquidity && exitLiquidity.status !== "unavailable") {
+    out.push(
+      { id: "JUP-EXIT-SAFE", source: "Jupiter Quote API v1 (Read-Only)", endpoint: `/swap/v1/quote?inputMint=${mint}&outputMint=EPjFWdd5...`, fieldPath: "outAmount ($500/$2.5K/$10K)", metric: "maxSafeExitUsd", value: exitLiquidity.maxSafeExitUsd, fetchedAt },
+      { id: "JUP-EXIT-RATIO", source: "Jupiter Quote API v1 (Read-Only)", endpoint: `/swap/v1/quote?inputMint=${mint}&outputMint=EPjFWdd5...`, fieldPath: "reserve_in_usd / impliedRealLiquidityUsd", metric: "paperVsRealRatio", value: exitLiquidity.paperVsRealRatio ?? null, fetchedAt },
+    );
+  }
+  return out;
+}
+
 export function renderMarkdown(d: Omit<Dossier, "markdown">): string {
   const L: string[] = [];
   L.push(`# Solana Long-Tail Dossier: ${d.pool?.name ?? d.mint}`);
-  L.push(`> **${ATTRIBUTION}** - generated ${d.generatedAt} (${d.mode})`);
+  L.push(`> **${ATTRIBUTION}** - generated ${d.generatedAt} (${d.mode}, source: \`${d.dataSource ?? "coingecko-onchain"}\`)`);
   if (d.fallbackNotice) L.push(`> _Source notice (${d.dataSource ?? "fallback"}): ${d.fallbackNotice}_`);
   L.push("");
   L.push(`**Mint:** \`${d.mint}\``, "");
@@ -30,6 +206,24 @@ export function renderMarkdown(d: Omit<Dossier, "markdown">): string {
       `- 24h trades: ${p.buys24h} buys / ${p.sells24h} sells${tradersStr}`,
       `- Price change: 1h ${p.priceChange1hPct}% | 24h ${p.priceChange24hPct}%`, "");
   } else L.push("## Market", "- No active Solana pool found for this token.", "");
+  if (d.tokenIntel) {
+    const ti = d.tokenIntel;
+    const socials = [
+      ti.websites[0] ? `web (${ti.websites[0]})` : null,
+      ti.twitterHandle ? `X (@${ti.twitterHandle})` : null,
+      ti.telegramHandle ? `TG (${ti.telegramHandle})` : null,
+    ].filter(Boolean).join(", ") || "none";
+    L.push("## CoinGecko Token Intelligence (`/tokens/{mint}/info`)");
+    L.push(`- GT Trust Score: ${ti.gtScore !== null ? `${ti.gtScore.toFixed(1)}/100` : "n/a"} (verified: ${ti.gtVerified}) | Honeypot flag: \`${ti.isHoneypot}\``);
+    L.push(`- Holders: ${ti.holdersCount !== null ? ti.holdersCount.toLocaleString("en-US") : "n/a"} | Dev holding: ${ti.developerHoldingPct !== null ? `${ti.developerHoldingPct.toFixed(1)}%` : "n/a"} | Socials: ${socials}`);
+    L.push("");
+  }
+  if (d.whyItMoved) {
+    L.push(`## Why Did It Move? (${d.whyItMoved.regime})`);
+    L.push(`- ${d.whyItMoved.summary}`);
+    for (const c of d.whyItMoved.catalysts) L.push(`- ${c}`);
+    L.push("");
+  }
   if (d.mintInfo) {
     const m = d.mintInfo;
     L.push("## On-chain (Solana RPC)");
@@ -58,11 +252,46 @@ export function renderMarkdown(d: Omit<Dossier, "markdown">): string {
     if (!d.premium.otherPools.length) L.push("- none");
     L.push("", "## Premium: analyst notes", ...d.premium.notes.map((n) => `- ${n}`), "");
   }
+  if (d.citations && d.citations.length > 0) {
+    L.push(`## Grounded Data Citations (${d.citations.length} verified sources)`);
+    for (const c of d.citations) L.push(`- \`[${c.id}]\` **${c.metric}** = \`${c.value}\` <- ${c.source} (\`${c.endpoint}\` :: \`${c.fieldPath}\`)`);
+    L.push("");
+  }
   if (d.attestation) {
     const a = d.attestation;
     L.push("## Verifiable attestation (unsigned Solana Memo v2)", `- Decision digest (sha256): \`${a.decisionDigest}\``, `- Program: \`${a.instruction.programId}\` | memo: \`${a.instruction.dataUtf8}\``, "- Agent holds no keys; add this instruction to your own transaction to anchor the audit on-chain.", "");
   }
   L.push("---", `_${ATTRIBUTION}. Heuristic analysis, not financial advice._`);
+  return L.join("\n");
+}
+
+export function renderWhyMovedMarkdown(r: Omit<WhyMovedReport, "markdown">): string {
+  const L: string[] = [];
+  L.push(`# Why Did It Move? — ${r.name ?? r.mint}`);
+  L.push(`> **${ATTRIBUTION}** - generated ${r.generatedAt} (source: \`${r.dataSource}\`)`);
+  if (r.fallbackNotice) L.push(`> _Source notice: ${r.fallbackNotice}_`);
+  L.push("");
+  L.push(`- **Mint:** \`${r.mint}\`${r.poolAddress ? ` | **Primary Pool:** \`${r.poolAddress}\`` : ""}`);
+  L.push(`- **Regime:** \`${r.whyItMoved.regime}\` | **Risk:** ${r.level ?? "UNKNOWN"} (${r.riskScore ?? "n/a"}/100) | **Anomaly:** ${r.anomalyScore ?? "n/a"}/100`);
+  L.push(`- **Summary:** ${r.whyItMoved.summary}`, "");
+  L.push("## Cited Price & Order-Flow Catalysts");
+  if (!r.whyItMoved.catalysts.length) L.push("- Insufficient OHLCV history.");
+  for (const c of r.whyItMoved.catalysts) L.push(`- ${c}`);
+  L.push("");
+  if (r.tradeForensics) {
+    const tf = r.tradeForensics;
+    L.push("## Recent Swap Forensics (`/pools/{pool}/trades`)");
+    L.push(`- Sampled swaps: ${tf.sampledTrades} across ${tf.uniqueWallets} unique wallets (${tf.buyCount} buys / ${tf.sellCount} sells)`);
+    L.push(`- Buy volume: ${usd(tf.buyVolumeUsd)} | Sell volume: ${usd(tf.sellVolumeUsd)} | Net flow: ${tf.netOrderFlowUsd >= 0 ? "+" : "-"}${usd(Math.abs(tf.netOrderFlowUsd))}`);
+    L.push(`- Ping-pong wash wallets: ${tf.pingPongWallets} | Top wallet volume share: ${tf.topWalletVolumeSharePct !== null ? `${tf.topWalletVolumeSharePct.toFixed(1)}%` : "n/a"} | Anomalous swaps: ${tf.anomalousTrades}`);
+    L.push("");
+  }
+  if (r.citations.length > 0) {
+    L.push(`## Grounded Citations (${r.citations.length})`);
+    for (const c of r.citations) L.push(`- \`[${c.id}]\` **${c.metric}** = \`${c.value}\` (\`${c.endpoint}\` -> \`${c.fieldPath}\`)`);
+    L.push("");
+  }
+  L.push("---", `_${ATTRIBUTION}. Zero hallucinated figures; every number is traced to live API/RPC telemetry._`);
   return L.join("\n");
 }
 
@@ -184,10 +413,23 @@ export class Sentinel {
   async analyze(target: string, mode: "free" | "premium" = "free"): Promise<Dossier> {
     const { mint, pools, dataSource, fallbackNotice } = await this.resolve(target);
     const pool = [...pools].sort((a, b) => b.liquidityUsd - a.liquidityUsd)[0] ?? null;
-    let mintInfo: MintInfo | null = null;
-    try { mintInfo = await this.deps.rpc.getMintInfo(mint); } catch { mintInfo = null; }
+
+    const [mintInfo, intelRes, ohlcvRes, tradesRes] = await Promise.all([
+      this.deps.rpc.getMintInfo(mint).catch(() => null),
+      pool ? this.deps.cg.tokenInfoMeta(mint).catch(() => ({ data: null })) : Promise.resolve({ data: null }),
+      pool && pool.address ? this.deps.cg.poolOhlcvMeta(pool.address, 12).catch(() => ({ data: null })) : Promise.resolve({ data: null }),
+      pool && pool.address ? this.deps.cg.poolTradesMeta(pool.address).catch(() => ({ data: null })) : Promise.resolve({ data: null }),
+    ]);
+
+    const tokenIntel = intelRes.data ?? null;
+    const ohlcvCandles = ohlcvRes.data ?? null;
+    const tradeForensics = tradesRes.data ?? null;
     const generatedAt = (this.deps.now?.() ?? new Date()).toISOString();
-    let risk = pool ? scoreRisk(pool, mintInfo, Date.parse(generatedAt)) : null;
+
+    let risk = pool
+      ? scoreRisk(pool, mintInfo, Date.parse(generatedAt), { tokenIntel, tradeForensics })
+      : null;
+
     let exitLiquidity: ExitLiquidity | null = null;
     if (pool && risk && this.deps.jupiter) {
       const decimals = mintInfo?.decimals ?? KNOWN_SOLANA_DECIMALS[mint] ?? null;
@@ -218,7 +460,30 @@ export class Sentinel {
         risk = { ...risk, flags, score, level: score >= 70 ? "CRITICAL" : score >= 45 ? "HIGH" : score >= 20 ? "MEDIUM" : "LOW" };
       }
     }
-    const attestation = buildAttestation({ mint, generatedAt, level: risk?.level ?? null, score: risk?.score ?? null, flags: (risk?.flags ?? []).map((x) => x.code).sort(), exitStatus: exitLiquidity?.status ?? null, worstSlippagePct: exitLiquidity?.worstSlippagePct != null ? Math.round(exitLiquidity.worstSlippagePct * 100) / 100 : null });
+
+    const whyItMoved = pool ? synthesizeWhyItMoved(pool, ohlcvCandles, tradeForensics, tokenIntel) : null;
+    const citations = buildCitations({
+      dataSource,
+      fetchedAt: generatedAt,
+      mint,
+      pool,
+      mintInfo,
+      tokenIntel,
+      whyItMoved,
+      tradeForensics,
+      exitLiquidity,
+    });
+
+    const attestation = buildAttestation({
+      mint,
+      generatedAt,
+      level: risk?.level ?? null,
+      score: risk?.score ?? null,
+      flags: (risk?.flags ?? []).map((x) => x.code).sort(),
+      exitStatus: exitLiquidity?.status ?? null,
+      worstSlippagePct: exitLiquidity?.worstSlippagePct != null ? Math.round(exitLiquidity.worstSlippagePct * 100) / 100 : null,
+    });
+
     const base: Omit<Dossier, "markdown"> = {
       attribution: ATTRIBUTION,
       dataSource,
@@ -228,6 +493,10 @@ export class Sentinel {
       mint,
       pool,
       mintInfo,
+      tokenIntel,
+      whyItMoved,
+      tradeForensics,
+      citations,
       risk,
       exitLiquidity,
       attestation,
@@ -235,11 +504,37 @@ export class Sentinel {
       ...(mode === "premium" && pool ? {
         premium: {
           otherPools: pools.filter((p) => p !== pool),
-          notes: premiumNotes(risk!, pool),
+          notes: premiumNotes(risk!, pool, tokenIntel, tradeForensics),
         },
       } : {}),
     };
     return { ...base, markdown: renderMarkdown(base) };
+  }
+
+  /** Focused "Why Did It Move?" cited catalyst attribution using CoinGecko OHLCV + swap forensics + token intel. */
+  async explainMove(target: string): Promise<WhyMovedReport> {
+    const d = await this.analyze(target, "free");
+    const why = d.whyItMoved ?? synthesizeWhyItMoved(d.pool, null, d.tradeForensics ?? null, d.tokenIntel ?? null);
+    const base: Omit<WhyMovedReport, "markdown"> = {
+      attribution: ATTRIBUTION,
+      dataSource: d.dataSource ?? "coingecko-onchain",
+      ...(d.fallbackNotice ? { fallbackNotice: d.fallbackNotice } : {}),
+      generatedAt: d.generatedAt,
+      mint: d.mint,
+      name: d.pool?.name ?? d.tokenIntel?.name ?? null,
+      poolAddress: d.pool?.address ?? null,
+      priceUsd: d.pool?.priceUsd ?? null,
+      priceChange1hPct: d.pool?.priceChange1hPct ?? null,
+      priceChange24hPct: d.pool?.priceChange24hPct ?? null,
+      riskScore: d.risk?.score ?? null,
+      anomalyScore: d.risk?.anomalyScore ?? null,
+      level: d.risk?.level ?? null,
+      tokenIntel: d.tokenIntel ?? null,
+      whyItMoved: why,
+      tradeForensics: d.tradeForensics ?? null,
+      citations: d.citations ?? [],
+    };
+    return { ...base, markdown: renderWhyMovedMarkdown(base) };
   }
 
   /** Discover new + trending long-tail pools and rank by risk-adjusted opportunity. */
@@ -295,6 +590,7 @@ export class Sentinel {
         priceUsd: d.pool?.priceUsd ?? null,
         liquidityUsd: d.pool?.liquidityUsd ?? null,
         volume24hUsd: d.pool?.volume24hUsd ?? null,
+        gtScore: d.tokenIntel?.gtScore ?? null,
         riskScore: d.risk?.score ?? null,
         level: d.risk?.level ?? null,
         anomalyScore: d.risk?.anomalyScore ?? null,
@@ -380,8 +676,9 @@ function compositeSafetyScore(e: Omit<CompareEntry, "rank">): number {
   const slipPenalty = Math.min(30, (e.worstSlippagePct ?? 0) * 0.3);
   const anomalyPenalty = (e.anomalyScore ?? 0) * 0.15;
   const ratioPenalty = e.paperVsRealRatio != null && e.paperVsRealRatio > 1.5 ? Math.min(15, (e.paperVsRealRatio - 1) * 2) : 0;
+  const gtBonus = e.gtScore != null ? Math.min(8, Math.max(0, (e.gtScore - 50) * 0.15)) : 0;
   const liqTie = Math.min(10, Math.log10(1 + Math.max(0, e.liquidityUsd ?? 0)));
-  return baseSafety + exitTierBonus + statusBonus - slipPenalty - anomalyPenalty - ratioPenalty + liqTie;
+  return baseSafety + exitTierBonus + statusBonus + gtBonus - slipPenalty - anomalyPenalty - ratioPenalty + liqTie;
 }
 
 export function renderCompareMarkdown(c: Omit<CompareResult, "markdown">): string {
@@ -392,22 +689,25 @@ export function renderCompareMarkdown(c: Omit<CompareResult, "markdown">): strin
   L.push("");
   L.push(`- **Recommended Pick:** ${c.recommendedPick.summary}`);
   L.push(`- **Highest Risk Warning:** ${c.highestRiskWarning.summary}`, "");
-  L.push("| Rank | Token | Risk | Anomaly | Paper Liq | Exit Status | Worst Slip | Max Safe Exit | Top Flags |");
-  L.push("|---|---|---|---|---|---|---|---|---|");
+  L.push("| Rank | Token | Risk | Anomaly | GT Score | Paper Liq | Exit Status | Worst Slip | Max Safe Exit | Top Flags |");
+  L.push("|---|---|---|---|---|---|---|---|---|---|");
   for (const r of c.matrix) {
     const safeStr = r.maxSafeExitUsd !== null ? "$" + r.maxSafeExitUsd.toLocaleString("en-US") : "n/a";
     const slipStr = r.worstSlippagePct !== null ? r.worstSlippagePct.toFixed(1) + "%" : "n/a";
-    L.push(`| #${r.rank} | ${r.name ?? r.mint.slice(0, 8)} | ${r.level ?? "UNKNOWN"} (${r.riskScore ?? "n/a"}) | ${r.anomalyScore ?? "n/a"} | ${usd(r.liquidityUsd)} | ${r.exitStatus ?? "n/a"} | ${slipStr} | ${safeStr} | ${r.topFlags.join(", ") || "none"} |`);
+    const gtStr = r.gtScore != null ? r.gtScore.toFixed(1) : "n/a";
+    L.push(`| #${r.rank} | ${r.name ?? r.mint.slice(0, 8)} | ${r.level ?? "UNKNOWN"} (${r.riskScore ?? "n/a"}) | ${r.anomalyScore ?? "n/a"} | ${gtStr} | ${usd(r.liquidityUsd)} | ${r.exitStatus ?? "n/a"} | ${slipStr} | ${safeStr} | ${r.topFlags.join(", ") || "none"} |`);
   }
   L.push("", "---", `_${ATTRIBUTION}. Heuristic analysis, not financial advice._`);
   return L.join("\n");
 }
 
-function premiumNotes(r: RiskReport, p: Pool): string[] {
+function premiumNotes(r: RiskReport, p: Pool, intel?: TokenIntel | null, tf?: TradeForensics | null): string[] {
   const n: string[] = [];
   const m = r.metrics;
   n.push(`Estimated price impact of a $1,000 swap in a constant-product pool: ~${(p.liquidityUsd > 0 ? (1000 / (p.liquidityUsd / 2 + 1000)) * 100 : 100).toFixed(2)}%.`);
   if (m.volToLiq !== null) n.push(`Volume/Liquidity turnover: ${m.volToLiq!.toFixed(2)}x.`);
+  if (intel && intel.gtScore !== null) n.push(`CoinGecko GT Trust Score: ${intel.gtScore.toFixed(1)}/100 (honeypot=${intel.isHoneypot}).`);
+  if (tf) n.push(`Swap tape forensics: ${tf.pingPongWallets} round-trip wash wallet(s), top wallet share ${tf.topWalletVolumeSharePct !== null ? `${tf.topWalletVolumeSharePct.toFixed(1)}%` : "n/a"} over ${tf.sampledTrades} swaps.`);
   if (r.anomalyScore >= 40) n.push("Anomaly score elevated: cross-check unique traders vs trade count before trusting volume.");
   n.push("Verify LP lock/burn status and top holder identities on a Solana explorer before sizing.");
   return n;

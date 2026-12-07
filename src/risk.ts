@@ -1,9 +1,19 @@
-import type { MintInfo, Pool, RiskFlag, RiskReport } from "./types.js";
+import type { MintInfo, Pool, RiskFlag, RiskReport, TokenIntel, TradeForensics } from "./types.js";
 
 const clamp = (n: number, lo = 0, hi = 100) => Math.min(hi, Math.max(lo, n));
 
+export interface RiskForensicsContext {
+  tokenIntel?: TokenIntel | null;
+  tradeForensics?: TradeForensics | null;
+}
+
 /** Deterministic risk + anomaly scoring. Pure function: same inputs -> same output. */
-export function scoreRisk(pool: Pool, mint: MintInfo | null, now = Date.now()): RiskReport {
+export function scoreRisk(
+  pool: Pool,
+  mint: MintInfo | null,
+  now = Date.now(),
+  extra?: RiskForensicsContext,
+): RiskReport {
   const flags: RiskFlag[] = [];
   const add = (code: string, severity: RiskFlag["severity"], message: string, points: number) => flags.push({ code, severity, message, points });
 
@@ -57,10 +67,70 @@ export function scoreRisk(pool: Pool, mint: MintInfo | null, now = Date.now()): 
     }
   }
 
+  const intel = extra?.tokenIntel ?? null;
+  if (intel) {
+    if (intel.isHoneypot === "yes") {
+      add("HONEYPOT_FLAGGED", "high", "CoinGecko Onchain security intel flags token as honeypot (is_honeypot=yes)", 35);
+    }
+    if (intel.developerHoldingPct !== null && intel.developerHoldingPct >= 15) {
+      add("DEV_HOLDING_HIGH", "high", `Developer wallet still holds ${intel.developerHoldingPct.toFixed(1)}% of token supply`, 15);
+    } else if (intel.developerHoldingPct !== null && intel.developerHoldingPct >= 5) {
+      add("DEV_HOLDING_MED", "medium", `Developer wallet holds ${intel.developerHoldingPct.toFixed(1)}% of token supply`, 8);
+    }
+    if (intel.gtScore !== null && intel.gtScore < 40) {
+      add("LOW_GT_SCORE", "medium", `CoinGecko GT Trust Score is ${intel.gtScore.toFixed(1)}/100 (<40 baseline)`, 8);
+    }
+    if (
+      ageHours !== null
+      && ageHours < 24 * 7
+      && intel.websites.length === 0
+      && !intel.twitterHandle
+      && !intel.telegramHandle
+    ) {
+      add("UNVERIFIED_SOCIALS", "low", "Zero verified website, X/Twitter, or Telegram links in CoinGecko token profile", 4);
+    }
+  }
+
+  const tf = extra?.tradeForensics ?? null;
+  if (tf) {
+    if (tf.pingPongWallets >= 2) {
+      anomaly += 25;
+      add("PING_PONG_WASH", "high", `${tf.pingPongWallets} wallets executed both buys and sells in recent swaps (${tf.sampledTrades} sampled trades)`, 14);
+    } else if (tf.pingPongWallets === 1 && tf.sampledTrades >= 6) {
+      anomaly += 12;
+      add("PING_PONG_WASH", "medium", `1 wallet executed round-trip buy+sell swaps in recent window (${tf.sampledTrades} sampled trades)`, 7);
+    }
+    if (tf.topWalletVolumeSharePct !== null && tf.sampledTrades >= 6 && tf.topWalletVolumeSharePct > 45) {
+      anomaly += 20;
+      add("WALLET_VOLUME_DOMINANCE", "high", `Single trader wallet accounts for ${tf.topWalletVolumeSharePct.toFixed(1)}% of recent swap volume`, 12);
+    }
+    if (tf.anomalousTrades >= 2) {
+      anomaly += 15;
+      add("CG_ANOMALOUS_SWAPS", "medium", `CoinGecko trade feed flagged ${tf.anomalousTrades} anomalous swaps in recent window`, 8);
+    }
+  }
+
   const score = clamp(Math.round(flags.reduce((s, f) => s + f.points, 0)));
   const level = score >= 70 ? "CRITICAL" : score >= 45 ? "HIGH" : score >= 20 ? "MEDIUM" : "LOW";
   return {
-    score, anomalyScore: clamp(anomaly), level, flags,
-    metrics: { liquidityUsd: liq, volume24hUsd: pool.volume24hUsd, liqToFdv: liqFdv, volToLiq: volLiq, buyShare, tradesPerTrader, ageHours, top1Pct: mint?.top1Pct ?? null, top10Pct: mint?.top10Pct ?? null },
+    score,
+    anomalyScore: clamp(anomaly),
+    level,
+    flags,
+    metrics: {
+      liquidityUsd: liq,
+      volume24hUsd: pool.volume24hUsd,
+      liqToFdv: liqFdv,
+      volToLiq: volLiq,
+      buyShare,
+      tradesPerTrader,
+      ageHours,
+      top1Pct: mint?.top1Pct ?? null,
+      top10Pct: mint?.top10Pct ?? null,
+      gtScore: intel?.gtScore ?? null,
+      developerHoldingPct: intel?.developerHoldingPct ?? null,
+      pingPongWallets: tf?.pingPongWallets ?? null,
+      topWalletVolumeSharePct: tf?.topWalletVolumeSharePct ?? null,
+    },
   };
 }

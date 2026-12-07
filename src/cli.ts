@@ -30,6 +30,9 @@ async function main() {
   if (cmd === "analyze" && target) {
     const d = await s.analyze(target, args.includes("--premium") ? "premium" : "free");
     console.log(json ? JSON.stringify(d, null, 2) : d.markdown);
+  } else if (cmd === "why-moved" && target) {
+    const w = await s.explainMove(target);
+    console.log(json ? JSON.stringify(w, null, 2) : w.markdown);
   } else if (cmd === "compare" && target) {
     const c = await s.compare(target.split(","));
     console.log(json ? JSON.stringify(c, null, 2) : c.markdown);
@@ -43,7 +46,7 @@ async function main() {
     const port = Number(e.PORT ?? 8787);
     app.listen(port, () => console.log(`listening on :${port} (${offline ? "offline fixtures" : "live"}) - Data by CoinGecko API`));
   } else {
-    console.log(`usage: cli <analyze <mint|query> [--premium] | compare <m1,m2,...> | scan [n] | serve> [--offline] [--json]\noffline fixture mints:\n  ${Object.entries(FIXTURE_MINTS).map(([k, v]) => `${k}: ${v}`).join("\n  ")}`);
+    console.log(`usage: cli <analyze <mint|query> [--premium] | why-moved <mint|query> | compare <m1,m2,...> | scan [n] | serve> [--offline] [--json]\noffline fixture mints:\n  ${Object.entries(FIXTURE_MINTS).map(([k, v]) => `${k}: ${v}`).join("\n  ")}`);
     process.exitCode = 1;
   }
 }

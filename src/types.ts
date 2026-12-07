@@ -37,6 +37,86 @@ export interface MintInfo {
   top10Pct: number | null;
 }
 
+export interface TokenIntel {
+  mint: string;
+  name: string | null;
+  symbol: string | null;
+  coingeckoCoinId: string | null;
+  gtScore: number | null;
+  gtVerified: boolean;
+  isHoneypot: "yes" | "no" | "unknown";
+  developerAddress: string | null;
+  developerHoldingPct: number | null;
+  holdersCount: number | null;
+  holdersTop10Pct: number | null;
+  holdersRestPct: number | null;
+  websites: string[];
+  twitterHandle: string | null;
+  telegramHandle: string | null;
+  discordUrl: string | null;
+  categories: string[];
+  launchpad: {
+    completed: boolean;
+    graduationPct: number | null;
+    migratedPool: string | null;
+  } | null;
+}
+
+export interface OhlcvCandle {
+  timestamp: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volumeUsd: number;
+}
+
+export type MoveRegime =
+  | "BREAKOUT_SURGE"
+  | "SELL_OFF_CAPITULATION"
+  | "WASH_CHURN_SPIKE"
+  | "STEADY_ACCUMULATION"
+  | "INSUFFICIENT_HISTORY";
+
+export interface WhyItMoved {
+  regime: MoveRegime;
+  candlesCount: number;
+  candles: OhlcvCandle[];
+  returnWindowPct: number | null;
+  volatilityRangePct: number | null;
+  latestCloseUsd: number | null;
+  peakHourVolumeUsd: number | null;
+  medianHourVolumeUsd: number | null;
+  volumeSurgeRatio: number | null;
+  catalysts: string[];
+  summary: string;
+}
+
+export interface TradeForensics {
+  sampledTrades: number;
+  uniqueWallets: number;
+  buyCount: number;
+  sellCount: number;
+  buyVolumeUsd: number;
+  sellVolumeUsd: number;
+  netOrderFlowUsd: number;
+  pingPongWallets: number;
+  topWalletAddress: string | null;
+  topWalletVolumeSharePct: number | null;
+  anomalousTrades: number;
+  sampleTxHash: string | null;
+}
+
+export interface Citation {
+  id: string;
+  source: string;
+  endpoint: string;
+  fieldPath: string;
+  metric: string;
+  value: string | number | boolean | null;
+  fetchedAt: string;
+}
+
 export interface RiskFlag { code: string; severity: "low" | "medium" | "high"; message: string; points: number }
 
 export interface RiskReport {
@@ -68,6 +148,10 @@ export interface Attestation {
 export interface Dossier {
   exitLiquidity?: ExitLiquidity | null;
   attestation?: Attestation;
+  tokenIntel?: TokenIntel | null;
+  whyItMoved?: WhyItMoved | null;
+  tradeForensics?: TradeForensics | null;
+  citations?: Citation[];
   attribution: typeof ATTRIBUTION;
   dataSource?: DataSource;
   fallbackNotice?: string;
@@ -82,6 +166,27 @@ export interface Dossier {
   premium?: { otherPools: Pool[]; notes: string[] };
 }
 
+export interface WhyMovedReport {
+  attribution: typeof ATTRIBUTION;
+  dataSource: DataSource;
+  fallbackNotice?: string;
+  generatedAt: string;
+  mint: string;
+  name: string | null;
+  poolAddress: string | null;
+  priceUsd: number | null;
+  priceChange1hPct: number | null;
+  priceChange24hPct: number | null;
+  riskScore: number | null;
+  anomalyScore: number | null;
+  level: RiskReport["level"] | null;
+  tokenIntel: TokenIntel | null;
+  whyItMoved: WhyItMoved;
+  tradeForensics: TradeForensics | null;
+  citations: Citation[];
+  markdown: string;
+}
+
 export interface CompareEntry {
   rank: number;
   query: string;
@@ -90,6 +195,7 @@ export interface CompareEntry {
   priceUsd: number | null;
   liquidityUsd: number | null;
   volume24hUsd: number | null;
+  gtScore?: number | null;
   riskScore: number | null;
   level: RiskReport["level"] | null;
   anomalyScore: number | null;

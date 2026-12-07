@@ -1,8 +1,8 @@
 import { describe, it, expect } from "vitest";
 import type { AddressInfo } from "node:net";
-import { CoinGeckoClient, parsePool } from "../src/coingecko.js";
+import { CoinGeckoClient, normalizeHoneypot, parseOhlcvCandles, parsePool, parseTokenIntel, parseTradeForensics } from "../src/coingecko.js";
 import { SolanaRpc, isSolanaAddress } from "../src/solana.js";
-import { Sentinel } from "../src/agent.js";
+import { Sentinel, synthesizeWhyItMoved } from "../src/agent.js";
 import { scoreRisk } from "../src/risk.js";
 import { fixtureFetch, FIXTURE_MINTS } from "../src/fixtures.js";
 import { createApp } from "../src/server.js";
@@ -86,7 +86,10 @@ describe("risk scoring", () => {
     expect(wash.risk!.anomalyScore).toBeGreaterThanOrEqual(40);
     expect(rug.risk!.score).toBeGreaterThan(wash.risk!.score);
     expect(wash.risk!.score).toBeGreaterThan(solid.risk!.score);
-    const again = scoreRisk(rug.pool!, rug.mintInfo, Date.parse(rug.generatedAt));
+    const again = scoreRisk(rug.pool!, rug.mintInfo, Date.parse(rug.generatedAt), {
+      tokenIntel: rug.tokenIntel,
+      tradeForensics: rug.tradeForensics,
+    });
     expect(again).toEqual(rug.risk);
   });
   it("score is capped at 100", async () => {
@@ -187,11 +190,11 @@ describe("http server", () => {
     await withServer({ payTo: "", priceUsdc: 0.02 }, async (b) => {
       const post = (body: unknown) => fetch(`${b}/mcp`, { method: "POST", body: JSON.stringify(body) }).then((r) => r.json());
       const init = await post({ jsonrpc: "2.0", id: 0, method: "initialize" });
-      expect(init.result.serverInfo.version).toBe("0.3.2");
+      expect(init.result.serverInfo.version).toBe("0.4.0");
       expect(init.result.capabilities).toEqual({ tools: { listChanged: false } });
       const tools = (await post({ jsonrpc: "2.0", id: 1, method: "tools/list" })).result.tools;
-      expect(tools).toHaveLength(3);
-      expect(tools.map((t: { name: string }) => t.name)).toEqual(["analyze_token", "scan_longtail", "compare_longtail_tokens"]);
+      expect(tools).toHaveLength(4);
+      expect(tools.map((t: { name: string }) => t.name)).toEqual(["analyze_token", "explain_price_move", "scan_longtail", "compare_longtail_tokens"]);
       for (const tool of tools) {
         expect(typeof tool.title).toBe("string");
         expect(tool.title.length).toBeGreaterThan(3);
@@ -463,8 +466,10 @@ describe("v0.3.2 compare matrix, /compare route, /llms.txt, and x402scan openapi
     expect(r.status).toBe(200);
     expect(r.headers.get("content-type")).toContain("text/plain");
     const txt = await r.text();
-    expect(txt).toContain("v0.3.2");
+    expect(txt).toContain("v0.4.0");
     expect(txt).toContain("Data by CoinGecko API");
+    expect(txt).toContain("/why-moved?q=");
+    expect(txt).toContain("explain_price_move");
     expect(txt).toContain("/compare?q=");
     expect(txt).toContain("compare_longtail_tokens");
     expect(txt).toContain(SOLANA_MAINNET);
@@ -474,7 +479,8 @@ describe("v0.3.2 compare matrix, /compare route, /llms.txt, and x402scan openapi
   it("GET /openapi.json & /.well-known/x402 reflect v0.3.2 and x402scan compliance", async () => {
     const opts = { sentinel: mk(), x402: { payTo: "BZzBzvG71psSKW9GHovEQvdhoF6hRNVJe6yWEyjYP1k3", priceUsdc: 0.02 } };
     const oa: any = await (await handleWeb(new Request("https://w.test/openapi.json"), opts)).json();
-    expect(oa.info.version).toBe("0.3.2");
+    expect(oa.info.version).toBe("0.4.0");
+    expect(oa.paths["/why-moved"].get.security).toEqual([]);
     expect(oa.paths["/compare"].get.security).toEqual([]);
     expect(oa.paths["/compare"].get.responses["200"].content["application/json"].schema.required).toEqual(
       expect.arrayContaining(["attribution", "count", "matrix", "recommendedPick", "highestRiskWarning"]),
@@ -482,7 +488,8 @@ describe("v0.3.2 compare matrix, /compare route, /llms.txt, and x402scan openapi
     expect(oa.paths["/premium/analyze"].get["x-payment-info"].price.amount).toBe("0.020000");
 
     const wk: any = await (await handleWeb(new Request("https://w.test/.well-known/x402"), opts)).json();
-    expect(wk.version).toBe("0.3.2");
+    expect(wk.version).toBe("0.4.0");
+    expect(wk.endpoints.freeWhyMoved).toContain("/why-moved");
     expect(wk.resources).toEqual(["https://w.test/premium/analyze"]);
     expect(wk.endpoints.freeCompare).toContain("/compare");
     expect(wk.endpoints.llmsTxt).toBe("/llms.txt");
@@ -541,7 +548,7 @@ describe("v0.3.2 Glama A-grade MCP protocol, x402 resources, backlink & boundary
     const init2503 = await (await mcpPost(JSON.stringify({ jsonrpc: "2.0", id: 13, method: "initialize", params: { protocolVersion: "2025-03-26" } }), o)).json();
     expect(init2503.result.protocolVersion).toBe("2025-03-26");
     expect(init2503.result.capabilities).toEqual({ tools: { listChanged: false } });
-    expect(init2503.result.serverInfo.version).toBe("0.3.2");
+    expect(init2503.result.serverInfo.version).toBe("0.4.0");
 
     const init2511 = await (await mcpPost(JSON.stringify({ jsonrpc: "2.0", id: 14, method: "initialize", params: { protocolVersion: "2025-11-25" } }), o)).json();
     expect(init2511.result.protocolVersion).toBe("2025-11-25");
@@ -573,9 +580,9 @@ describe("v0.3.2 Glama A-grade MCP protocol, x402 resources, backlink & boundary
     expect(getMcp.headers.get("allow")).toContain("POST");
   });
 
-  it("exposes title, Glama-grade schema bounds, and standard read-only annotations on all 3 MCP tools", async () => {
+  it("exposes title, Glama-grade schema bounds, and standard read-only annotations on all 4 MCP tools", async () => {
     const res = await (await mcpPost(JSON.stringify({ jsonrpc: "2.0", id: 20, method: "tools/list" }))).json();
-    expect(res.result.tools).toHaveLength(3);
+    expect(res.result.tools).toHaveLength(4);
     for (const t of res.result.tools) {
       expect(t.title).toBeTruthy();
       expect(t.description).toContain("Data by CoinGecko API");
@@ -1079,5 +1086,138 @@ describe("v0.3.2 hotfix: CoinGecko 429 -> DexScreener Solana fallback, edge cach
     expect(dossier.exitLiquidity?.status).toBe("unavailable");
     expect(dossier.exitLiquidity?.worstSlippagePct).toBeNull();
     expect(dossier.risk?.flags.map((f) => f.code)).not.toContain("EXIT_SLIPPAGE");
+  });
+});
+
+describe("v0.4.0 CoinGecko Pro TokenIntel, OHLCV Why-It-Moved, Swap Forensics & Grounded Citations", () => {
+  it("normalizes TokenIntel edge cases (null gt_score, tri-state is_honeypot, string distributions, launchpad)", () => {
+    expect(normalizeHoneypot(true)).toBe("yes");
+    expect(normalizeHoneypot("YES")).toBe("yes");
+    expect(normalizeHoneypot(false)).toBe("no");
+    expect(normalizeHoneypot("no")).toBe("no");
+    expect(normalizeHoneypot("unknown")).toBe("unknown");
+    expect(normalizeHoneypot(null)).toBe("unknown");
+
+    const parsed = parseTokenIntel("MintA", {
+      data: {
+        attributes: {
+          gt_score: null,
+          gt_verified: false,
+          is_honeypot: "unknown",
+          developer_holding_percentage: "17.25",
+          holders: { count: 512, distribution_percentage: { top_10: "48.5", rest: "51.5" } },
+          websites: ["https://a.example", ""],
+          launchpad_details: { completed: true, graduation_percentage: 100, migrated_destination_pool_address: "PoolDest" },
+        },
+      },
+    });
+    expect(parsed?.gtScore).toBeNull();
+    expect(parsed?.isHoneypot).toBe("unknown");
+    expect(parsed?.developerHoldingPct).toBeCloseTo(17.25, 2);
+    expect(parsed?.holdersTop10Pct).toBeCloseTo(48.5, 1);
+    expect(parsed?.websites).toEqual(["https://a.example"]);
+    expect(parsed?.launchpad).toEqual({ completed: true, graduationPct: 100, migratedPool: "PoolDest" });
+    expect(parseTokenIntel("MintA", { data: [] })).toBeNull();
+  });
+
+  it("sorts & deduplicates OHLCV candles and guards divide-by-zero in synthesizeWhyItMoved", () => {
+    const candles = parseOhlcvCandles({
+      data: {
+        attributes: {
+          ohlcv_list: [
+            [2000, 0, 0.5, 0, 0.4, 0],
+            [1000, 0, 0.2, 0, 0.1, 0],
+            [2000, 0, 0.6, 0, 0.5, 0], // duplicate ts keeps last
+          ],
+        },
+      },
+    });
+    expect(candles).toHaveLength(2);
+    expect(candles[0].timestamp).toBe(1000);
+    expect(candles[1].close).toBe(0.5);
+
+    const pool = parsePool({
+      attributes: { address: "P1", name: "ZERO / SOL", base_token_price_usd: "0.5", reserve_in_usd: "20000", volume_usd: { h24: "1000" }, price_change_percentage: { h1: "2", h24: "10" } },
+      relationships: { base_token: { data: { id: "solana_MintZero" } } },
+    })!;
+    const whyZero = synthesizeWhyItMoved(pool, candles, null, null);
+    expect(whyZero.returnWindowPct).toBeNull();
+    expect(whyZero.volatilityRangePct).toBeNull();
+    expect(whyZero.volumeSurgeRatio).toBeNull();
+
+    const whyEmpty = synthesizeWhyItMoved(pool, [], null, null);
+    expect(whyEmpty.regime).toBe("INSUFFICIENT_HISTORY");
+    expect(whyEmpty.candlesCount).toBe(0);
+  });
+
+  it("detects ping-pong wash wallets, single-wallet dominance, and anomalous swaps in parseTradeForensics", () => {
+    const tf = parseTradeForensics({
+      data: [
+        { attributes: { tx_hash: "tx1", tx_from_address: "Bot1", kind: "buy", volume_in_usd: "5000", is_anomalous: true } },
+        { attributes: { tx_hash: "tx2", tx_from_address: "Bot1", kind: "sell", volume_in_usd: "4900", is_anomalous: true } },
+        { attributes: { tx_hash: "tx3", tx_from_address: "User2", kind: "buy", volume_in_usd: "100", is_anomalous: false } },
+      ],
+    });
+    expect(tf).not.toBeNull();
+    expect(tf!.pingPongWallets).toBe(1);
+    expect(tf!.topWalletAddress).toBe("Bot1");
+    expect(tf!.topWalletVolumeSharePct).toBeCloseTo(99.0, 1);
+    expect(tf!.anomalousTrades).toBe(2);
+  });
+
+  it("enriches analyze(), GET /why-moved, and MCP explain_price_move with grounded citations and OHLCV regimes", async () => {
+    const opts = { sentinel: mkJ(), demoSentinel: mkJ(), x402: { payTo: "BZzBzvG71psSKW9GHovEQvdhoF6hRNVJe6yWEyjYP1k3", priceUsdc: 0.02 } };
+    const whyRes = await handleWeb(new Request(`https://w.test/why-moved?q=${FIXTURE_MINTS.wash}`), opts);
+    expect(whyRes.status).toBe(200);
+    const whyJson: any = await whyRes.json();
+    expect(whyJson.attribution).toBe(ATTRIBUTION);
+    expect(whyJson.whyItMoved.regime).toBe("WASH_CHURN_SPIKE");
+    expect(whyJson.whyItMoved.volumeSurgeRatio).toBeGreaterThan(2.5);
+    expect(whyJson.tradeForensics.pingPongWallets).toBeGreaterThanOrEqual(2);
+    expect(whyJson.citations.map((c: { id: string }) => c.id)).toEqual(
+      expect.arrayContaining(["CG-POOL-PRICE", "CG-INFO-GTSCORE", "CG-OHLCV-SURGE", "CG-TRADES-PINGPONG", "SOL-RPC-AUTHORITY", "JUP-EXIT-SAFE"]),
+    );
+
+    const badWhy = await handleWeb(new Request("https://w.test/why-moved"), opts);
+    expect(badWhy.status).toBe(400);
+    const postWhy = await handleWeb(new Request("https://w.test/why-moved?q=solid", { method: "POST" }), opts);
+    expect(postWhy.status).toBe(405);
+
+    const mcpRes = await handleWeb(
+      new Request("https://w.test/mcp", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 77, method: "tools/call", params: { name: "explain_price_move", arguments: { target: FIXTURE_MINTS.rug } } }),
+      }),
+      opts,
+    );
+    const mcpBody: any = await mcpRes.json();
+    const parsedMcp = JSON.parse(mcpBody.result.content[0].text);
+    expect(parsedMcp.tokenIntel.isHoneypot).toBe("yes");
+    expect(parsedMcp.citations.length).toBeGreaterThanOrEqual(8);
+
+    const serverJson = JSON.parse(fs.readFileSync(path.resolve(__dirname, "../server.json"), "utf8"));
+    expect(serverJson.version).toBe("0.4.0");
+  });
+
+  it("degrades gracefully when /info, /ohlcv/hour, and /trades return 429 or 500 without failing dossier", async () => {
+    const fn = (async (u: unknown, init?: RequestInit) => {
+      const url = String(u);
+      if (url.includes("/info") || url.includes("/ohlcv/") || url.includes("/trades")) {
+        return new Response("rate limited", { status: 429 });
+      }
+      return fixtureFetch(u as RequestInfo, init);
+    }) as typeof fetch;
+    const s = new Sentinel({
+      cg: new CoinGeckoClient({ fetchFn: fn, dexFallback: false }),
+      rpc: new SolanaRpc(undefined, fixtureFetch),
+      jupiter: new JupiterClient({ fetchFn: jupiterFixtureFetch({ [FIXTURE_MINTS.solid]: { priceUsd: 0.42, liquidityUsd: 2_400_000 } }) }),
+    });
+    const d = await s.analyze(FIXTURE_MINTS.solid);
+    expect(d.tokenIntel).toBeNull();
+    expect(d.tradeForensics).toBeNull();
+    expect(d.whyItMoved?.regime).toBe("INSUFFICIENT_HISTORY");
+    expect(d.risk?.level).toBe("LOW");
+    expect(d.citations?.length).toBeGreaterThanOrEqual(5);
   });
 });

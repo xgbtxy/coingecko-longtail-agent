@@ -6,6 +6,11 @@ export const FIXTURE_MINTS = {
   rug: pad("RugRiskFixtureMint"),
   wash: pad("WashTradeFixtureMint"),
 };
+export const FIXTURE_POOLS = {
+  solid: pad("PoolSOLID / SOL"),
+  rug: pad("PoolRUGGY / SOL"),
+  wash: pad("PoolWASHY / SOL"),
+};
 /** Offline Jupiter fixture table (spot price + real executable depth). Wash mint: paper liquidity far thinner than reported. */
 export const JUPITER_FIXTURE_TABLE: Record<string, { priceUsd: number; liquidityUsd: number }> = {
   [FIXTURE_MINTS.solid]: { priceUsd: 0.42, liquidityUsd: 2_400_000 },
@@ -41,6 +46,127 @@ const POOLS = [
     price_change_percentage: { h1: "5", h24: "120" },
   }),
 ];
+
+const TOKEN_INFO: Record<string, Record<string, unknown>> = {
+  [FIXTURE_MINTS.solid]: {
+    address: FIXTURE_MINTS.solid,
+    name: "Solid Protocol",
+    symbol: "SOLID",
+    coingecko_coin_id: "solid-protocol",
+    gt_score: 86.4,
+    gt_verified: true,
+    is_honeypot: "no",
+    developer_address: null,
+    developer_holding_percentage: "0.0",
+    holders: { count: 14820, distribution_percentage: { top_10: "33.0", rest: "67.0" } },
+    websites: ["https://solid.example"],
+    twitter_handle: "solid_protocol",
+    telegram_handle: "solid_community",
+    discord_url: null,
+    categories: ["DeFi", "Solana Ecosystem"],
+    launchpad_details: null,
+  },
+  [FIXTURE_MINTS.rug]: {
+    address: FIXTURE_MINTS.rug,
+    name: "Ruggy Inu",
+    symbol: "RUGGY",
+    coingecko_coin_id: null,
+    gt_score: 18.5,
+    gt_verified: false,
+    is_honeypot: "yes",
+    developer_address: pad("DevRugWallet"),
+    developer_holding_percentage: "42.5",
+    holders: { count: 142, distribution_percentage: { top_10: "87.0", rest: "13.0" } },
+    websites: [],
+    twitter_handle: null,
+    telegram_handle: null,
+    discord_url: null,
+    categories: ["Meme"],
+    launchpad_details: { graduation_percentage: 34.0, completed: false, migrated_destination_pool_address: null },
+  },
+  [FIXTURE_MINTS.wash]: {
+    address: FIXTURE_MINTS.wash,
+    name: "Washy Bot Token",
+    symbol: "WASHY",
+    coingecko_coin_id: null,
+    gt_score: 48.2,
+    gt_verified: false,
+    is_honeypot: "unknown",
+    developer_address: pad("DevWashWallet"),
+    developer_holding_percentage: "2.1",
+    holders: { count: 310, distribution_percentage: { top_10: "65.0", rest: "35.0" } },
+    websites: ["https://washy.example"],
+    twitter_handle: "washy_sol",
+    telegram_handle: null,
+    discord_url: null,
+    categories: ["Meme"],
+    launchpad_details: { graduation_percentage: 100.0, completed: true, migrated_destination_pool_address: FIXTURE_POOLS.wash },
+  },
+};
+
+function makeCandles(basePrice: number, vols: number[], multipliers: number[]): number[][] {
+  const baseTs = Math.floor(Date.now() / 3_600_000) * 3600 - vols.length * 3600;
+  return vols.map((v, i) => {
+    const prevM = i === 0 ? multipliers[0] * 0.98 : multipliers[i - 1];
+    const curM = multipliers[i];
+    const open = Number((basePrice * prevM).toPrecision(6));
+    const close = Number((basePrice * curM).toPrecision(6));
+    const high = Number((Math.max(open, close) * 1.03).toPrecision(6));
+    const low = Number((Math.min(open, close) * 0.97).toPrecision(6));
+    return [baseTs + (i + 1) * 3600, open, high, low, close, v];
+  });
+}
+
+const POOL_OHLCV: Record<string, number[][]> = {
+  [FIXTURE_POOLS.solid]: makeCandles(0.408, [55000, 62000, 58000, 61000, 64000, 59000, 67000, 71000], [1.0, 1.005, 1.008, 1.012, 1.018, 1.021, 1.025, 1.03]),
+  [FIXTURE_POOLS.rug]: makeCandles(0.000002, [800, 950, 1100, 1400, 2200, 4800, 9600, 19800], [1.0, 1.3, 1.8, 2.7, 4.1, 6.2, 8.4, 10.0]),
+  [FIXTURE_POOLS.wash]: makeCandles(0.006, [38000, 42000, 41000, 45000, 48000, 310000, 295000, 270000], [1.0, 1.04, 1.02, 1.08, 1.12, 1.85, 2.05, 2.16]),
+};
+
+function tradeRow(i: number, wallet: string, kind: "buy" | "sell", volUsd: number, anomalous = false) {
+  return {
+    id: `solana_tx_${i}`,
+    type: "trade",
+    attributes: {
+      block_number: 478600000 + i,
+      block_timestamp: hoursAgo(0.1 * i),
+      tx_hash: pad(`TxHash${i}${kind}`),
+      tx_from_address: wallet,
+      kind,
+      volume_in_usd: String(volUsd),
+      is_anomalous: anomalous,
+    },
+  };
+}
+
+const POOL_TRADES: Record<string, unknown[]> = {
+  [FIXTURE_POOLS.solid]: [
+    tradeRow(1, pad("TraderA"), "buy", 4200),
+    tradeRow(2, pad("TraderB"), "sell", 3100),
+    tradeRow(3, pad("TraderC"), "buy", 2800),
+    tradeRow(4, pad("TraderD"), "buy", 3600),
+    tradeRow(5, pad("TraderE"), "sell", 2900),
+    tradeRow(6, pad("TraderF"), "buy", 3400),
+  ],
+  [FIXTURE_POOLS.rug]: [
+    tradeRow(1, pad("InsiderSniper1"), "buy", 14000, true),
+    tradeRow(2, pad("InsiderSniper1"), "buy", 9500, true),
+    tradeRow(3, pad("RetailBuyer1"), "buy", 450),
+    tradeRow(4, pad("RetailBuyer2"), "buy", 320),
+    tradeRow(5, pad("RetailBuyer3"), "buy", 280),
+    tradeRow(6, pad("InsiderSniper1"), "sell", 1800, true),
+  ],
+  [FIXTURE_POOLS.wash]: [
+    tradeRow(1, pad("WashBotAlpha"), "buy", 16000, true),
+    tradeRow(2, pad("WashBotAlpha"), "sell", 15900, true),
+    tradeRow(3, pad("WashBotBeta"), "buy", 19500, true),
+    tradeRow(4, pad("WashBotBeta"), "sell", 19400, true),
+    tradeRow(5, pad("WashBotGamma"), "buy", 12000, false),
+    tradeRow(6, pad("WashBotGamma"), "sell", 11800, false),
+    tradeRow(7, pad("RetailObserver"), "buy", 1400, false),
+  ],
+};
+
 const MINT_DATA: Record<string, { supply: string; mintAuthority: string | null; freezeAuthority: string | null; top: number[] }> = {
   [FIXTURE_MINTS.solid]: { supply: "100000000000000", mintAuthority: null, freezeAuthority: null, top: [8e12, 6e12, 5e12, 4e12, 3e12, 2e12, 2e12, 1e12, 1e12, 1e12] },
   [FIXTURE_MINTS.rug]: { supply: "1000000000000000", mintAuthority: pad("AuthorityKey"), freezeAuthority: pad("FreezeKey"), top: [6e14, 1e14, 5e13, 3e13, 2e13, 1e13, 1e13, 1e13, 1e13, 1e13] },
@@ -49,7 +175,7 @@ const MINT_DATA: Record<string, { supply: string; mintAuthority: string | null; 
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
-/** Deterministic offline fetch: emulates CoinGecko Onchain + Solana JSON-RPC (no network). */
+/** Deterministic offline fetch: emulates CoinGecko Onchain (pools, info, ohlcv, trades) + Solana JSON-RPC (no network). */
 export const fixtureFetch: FetchFn = async (input, init) => {
   const url = String(input);
   if (init?.method === "POST") {
@@ -65,8 +191,29 @@ export const fixtureFetch: FetchFn = async (input, init) => {
     }
     return json({ jsonrpc: "2.0", id: 1, error: { message: "unsupported" } });
   }
-  const m = url.match(/tokens\/([^/]+)\/pools/);
-  if (m) return json({ data: POOLS.filter((p) => p.relationships.base_token.data.id === `solana_${m[1]}`) });
+  const infoMatch = url.match(/tokens\/([^/?]+)\/info/);
+  if (infoMatch) {
+    const mint = decodeURIComponent(infoMatch[1]);
+    const info = TOKEN_INFO[mint];
+    return info ? json({ data: { id: `solana_${mint}`, type: "token", attributes: info } }) : json({ error: "not found" }, 404);
+  }
+  const ohlcvMatch = url.match(/pools\/([^/?]+)\/ohlcv\/hour/);
+  if (ohlcvMatch) {
+    const poolAddr = decodeURIComponent(ohlcvMatch[1]);
+    const list = POOL_OHLCV[poolAddr];
+    return list ? json({ data: { id: poolAddr, type: "ohlcv", attributes: { ohlcv_list: list } } }) : json({ error: "not found" }, 404);
+  }
+  const tradesMatch = url.match(/pools\/([^/?]+)\/trades/);
+  if (tradesMatch) {
+    const poolAddr = decodeURIComponent(tradesMatch[1]);
+    const list = POOL_TRADES[poolAddr];
+    return list ? json({ data: list }) : json({ error: "not found" }, 404);
+  }
+  const m = url.match(/tokens\/([^/?]+)\/pools/);
+  if (m) {
+    const mint = decodeURIComponent(m[1]);
+    return json({ data: POOLS.filter((p) => p.relationships.base_token.data.id === `solana_${mint}`) });
+  }
   const q = url.match(/search\/pools\?query=([^&]*)/);
   if (q) {
     const term = decodeURIComponent(q[1]).toLowerCase();
@@ -75,4 +222,3 @@ export const fixtureFetch: FetchFn = async (input, init) => {
   if (url.includes("/new_pools") || url.includes("/trending_pools")) return json({ data: POOLS });
   return json({ error: "not found" }, 404);
 };
-
