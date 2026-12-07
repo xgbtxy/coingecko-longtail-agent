@@ -39,5 +39,5 @@ npm run cli -- serve --offline         # open http://localhost:8787/
 - **Official MCP Registry**: `io.github.xgbtxy/coingecko-longtail-agent` (`https://registry.modelcontextprotocol.io/v0.1/servers?search=coingecko-longtail-agent`)
 - **LLM Discovery & OpenAPI**: https://coingecko-longtail-agent.yan8925298.workers.dev/llms.txt · https://coingecko-longtail-agent.yan8925298.workers.dev/openapi.json
 - **GitHub Repository**: https://github.com/xgbtxy/coingecko-longtail-agent
-- **Demo Video**: _<add link>_ (walkthrough in `DEMO_SCRIPT.md`)
+- **Demo Video**: https://github.com/xgbtxy/coingecko-longtail-agent/releases/download/v0.3.1/coingecko-longtail-demo.mp4 (21s interactive terminal walkthrough; full script in `DEMO_SCRIPT.md`)
 - **License**: MIT
