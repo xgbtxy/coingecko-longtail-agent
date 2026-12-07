@@ -1,8 +1,40 @@
 # Submission: Solana Long-Tail Alpha & Risk Sentinel (`v0.3.2`)
 
-**Track:** [AI Agents - Superteam x CoinGecko Long Tail Hackathon](https://superteam.fun/earn/listing/long-tail-ai-agents-with-coingecko-data)
-**Built:** December 2026 (new project built cleanly within the Dec 1–15 hackathon window)
+**Track:** [AI Agents - Superteam x CoinGecko Long Tail Hackathon](https://superteam.fun/earn/listing/long-tail-ai-agents-with-coingecko-data)  
+**Built:** December 2026 (new project built cleanly within the Dec 1–15 hackathon window)  
 **Attribution:** Data by CoinGecko API
+
+---
+
+## Quick-Paste Submission Form (Superteam Earn)
+
+| Form Field | Ready-to-Paste Value |
+| :--- | :--- |
+| **Project Name** | `Solana Long-Tail Alpha & Risk Sentinel` |
+| **Track** | `AI Agents` |
+| **One-liner** | `Autonomous, non-custodial Solana due-diligence agent powered by CoinGecko API that exposes paper-liquidity traps via a 3-tier Jupiter USDC exit curve ($500 / $2,500 / $10,000), ranks tokens side-by-side, anchors decisions with unsigned Solana Memo v2 SHA-256 attestations, and monetizes via Solana USDC x402 v2 & MCP.` |
+| **Live Demo URL** | `https://coingecko-longtail-agent.yan8925298.workers.dev` |
+| **MCP Endpoint (Streamable HTTP)** | `https://coingecko-longtail-agent.yan8925298.workers.dev/mcp` |
+| **GitHub Repository URL** | `https://github.com/xgbtxy/coingecko-longtail-agent` |
+| **Demo Video URL** | `https://github.com/xgbtxy/coingecko-longtail-agent/releases/download/v0.3.1/coingecko-longtail-demo.mp4` |
+| **x402scan Verified Listing** | `https://www.x402scan.com/server/c5162bc1-30f4-453e-b328-d7b69f2c8319` *(0 errors / 0 warnings)* |
+| **Official MCP Registry** | `io.github.xgbtxy/coingecko-longtail-agent` (`v0.3.2`) |
+| **Contact** | `xgbtxy@users.noreply.github.com` (`https://github.com/xgbtxy`) |
+| **Solana Public Wallet Address (`payTo`)** | `BZzBzvG71psSKW9GHovEQvdhoF6hRNVJe6yWEyjYP1k3` *(public recipient address only; zero private keys)* |
+
+**Project Description / How CoinGecko & Solana Are Used (copy-paste paragraph):**
+> Solana Long-Tail Alpha & Risk Sentinel (`v0.3.2`, Data by CoinGecko API) is an autonomous, 100% read-only due-diligence agent for emerging Solana tokens. It discovers live Solana pools via CoinGecko Onchain API (`/networks/solana/new_pools`, `/trending_pools`, `/tokens/{mint}/pools`, `/search/pools?network=solana`) with 60s Cloudflare Workers edge caching and automatic keyless fallback, cross-checks SPL `mintAuthority`/`freezeAuthority` and top-holder concentration via Solana JSON-RPC, and simulates a 3-tier Jupiter USDC exit curve (`$500 / $2,500 / $10,000`) to expose paper-liquidity traps (`maxSafeExitUsd`, `paperVsRealRatio`). Every dossier outputs a deterministic SHA-256 unsigned Solana Memo v2 attestation (`MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr`, zero private keys) and is accessible via a zero-CDN interactive terminal (`GET /`), REST API (`/scan`, `/analyze`, `/compare`), Streamable HTTP MCP (`/mcp`, Official MCP Registry `v0.3.2`), and a fail-closed Solana USDC **x402 v2** paywall (`/premium/analyze`, `$0.02 USDC` on `solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp`, verified on x402scan).
+
+### Optional: Activate Claimed CoinGecko Hackathon Analyst API Key (1 Command)
+After claiming the free hackathon CoinGecko Analyst API key via the Superteam x CoinGecko Tally form, bind it to Cloudflare Workers without committing any key to Git:
+
+```bash
+npx wrangler secret put COINGECKO_API_KEY
+# Analyst keys use pro-api.coingecko.com; redeploy with COINGECKO_PLAN=pro (keep "demo" if using a Demo key):
+npx wrangler deploy --var COINGECKO_PLAN:pro
+```
+
+---
 
 ## One-Liner
 An autonomous, non-custodial Solana due-diligence agent that exposes **paper-liquidity traps** via a **3-tier Jupiter USDC exit curve (`$500 / $2,500 / $10,000`)**, ranks tokens side-by-side, anchors decisions with **unsigned Solana Memo v2 attestations**, and monetizes via **Solana USDC x402 v2** & **MCP**.
