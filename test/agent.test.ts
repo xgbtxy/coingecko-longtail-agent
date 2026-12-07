@@ -1022,4 +1022,62 @@ describe("v0.3.2 hotfix: CoinGecko 429 -> DexScreener Solana fallback, edge cach
     expect(submission).not.toMatch(/FixtureMint1{25,}/);
     expect(pkg.scripts.demo).toContain(FIXTURE_MINTS.rug);
   });
+
+  it("SolanaRpc fails over from primary 429 to backup RPC and Sentinel refuses guessed decimals", async () => {
+    const seenUrls: string[] = [];
+    const failoverFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      seenUrls.push(url);
+      if (url.includes("primary-rpc.test")) {
+        return new Response("rate limited", { status: 429 });
+      }
+      const req = JSON.parse(String(init?.body ?? "{}"));
+      if (req.method === "getAccountInfo") {
+        return new Response(JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          result: { value: { data: { parsed: { type: "mint", info: { decimals: 8, supply: "1000000000", mintAuthority: "Auth111111111111111111111111111111111111111", freezeAuthority: null } } } } },
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { value: [] } }), { status: 200 });
+    }) as typeof fetch;
+
+    const rpc = new SolanaRpc(["https://primary-rpc.test", "https://backup-rpc.test"], failoverFetch);
+    const info = await rpc.getMintInfo(FIXTURE_MINTS.solid);
+    expect(info.exists).toBe(true);
+    expect(info.decimals).toBe(8);
+    expect(info.mintAuthority).toBe("Auth111111111111111111111111111111111111111");
+    expect(seenUrls.some((u) => u.includes("primary-rpc.test"))).toBe(true);
+    expect(seenUrls.some((u) => u.includes("backup-rpc.test"))).toBe(true);
+
+    // Unknown mint when RPC fails must mark exitLiquidity unavailable instead of guessing 6 decimals
+    const unknownMint = "UnknMint11111111111111111111111111111111111";
+    const cgMock = (async () => new Response(JSON.stringify({
+      data: [{
+        attributes: {
+          address: "Pool111",
+          name: "UNK / USDC",
+          base_token_price_usd: "800",
+          fdv_usd: "1000000",
+          reserve_in_usd: "2000000",
+          volume_usd: { h24: "500000" },
+          transactions: { h24: { buys: 100, sells: 90, buyers: 50, sellers: 45 } },
+          price_change_percentage: { h24: "5", h1: "1" },
+          pool_created_at: "2025-01-01T00:00:00Z",
+        },
+        relationships: { base_token: { data: { id: `solana_${unknownMint}` } } },
+      }],
+    }), { status: 200 })) as typeof fetch;
+    let jupCalled = false;
+    const sentinel = new Sentinel({
+      cg: new CoinGeckoClient({ fetchFn: cgMock }),
+      rpc: new SolanaRpc("http://down.test", (async () => { throw new Error("rpc down"); }) as typeof fetch),
+      jupiter: new JupiterClient({ fetchFn: (async () => { jupCalled = true; return new Response("{}", { status: 200 }); }) as typeof fetch }),
+    });
+    const dossier = await sentinel.analyze(unknownMint);
+    expect(jupCalled).toBe(false);
+    expect(dossier.exitLiquidity?.status).toBe("unavailable");
+    expect(dossier.exitLiquidity?.worstSlippagePct).toBeNull();
+    expect(dossier.risk?.flags.map((f) => f.code)).not.toContain("EXIT_SLIPPAGE");
+  });
 });

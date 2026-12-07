@@ -2,22 +2,44 @@ import type { MintInfo } from "./types.js";
 import type { FetchFn } from "./coingecko.js";
 
 const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+export const DEFAULT_SOLANA_RPC_ENDPOINTS = [
+  "https://solana-rpc.publicnode.com",
+  "https://api.mainnet-beta.solana.com",
+] as const;
+
 /** Syntactic check of a Solana address (base58, 32-44 chars). */
 export function isSolanaAddress(s: string): boolean { return B58.test(s); }
 
+function resolveEndpoints(urlOrUrls?: string | readonly string[]): string[] {
+  if (Array.isArray(urlOrUrls)) {
+    const clean = urlOrUrls.map((u) => u.trim()).filter(Boolean);
+    return clean.length ? [...new Set(clean)] : [...DEFAULT_SOLANA_RPC_ENDPOINTS];
+  }
+  if (typeof urlOrUrls === "string" && urlOrUrls.trim()) {
+    const trimmed = urlOrUrls.trim();
+    if (trimmed === "https://api.mainnet-beta.solana.com") {
+      return [...DEFAULT_SOLANA_RPC_ENDPOINTS];
+    }
+    return [trimmed];
+  }
+  return [...DEFAULT_SOLANA_RPC_ENDPOINTS];
+}
+
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export class SolanaRpc {
+  private urls: string[];
   private f: FetchFn;
   private timeoutMs: number;
-  constructor(private url = "https://api.mainnet-beta.solana.com", fetchFn?: FetchFn, timeoutMs?: number) {
+  constructor(urlOrUrls?: string | readonly string[], fetchFn?: FetchFn, timeoutMs?: number) {
+    this.urls = resolveEndpoints(urlOrUrls);
     this.f = fetchFn ?? ((i, n) => fetch(i, n));
     this.timeoutMs = timeoutMs ?? (fetchFn ? 0 : 6000);
   }
-  private async call(method: string, params: unknown[]): Promise<any> {
+  private async callEndpoint(endpoint: string, method: string, params: unknown[]): Promise<any> {
     const ctl = this.timeoutMs ? new AbortController() : null;
     const timer = ctl ? setTimeout(() => ctl.abort(), this.timeoutMs) : null;
     try {
-      const res = await this.f(this.url, {
+      const res = await this.f(endpoint, {
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
         ...(ctl ? { signal: ctl.signal } : {}),
@@ -29,6 +51,17 @@ export class SolanaRpc {
     } finally {
       if (timer) clearTimeout(timer);
     }
+  }
+  private async call(method: string, params: unknown[]): Promise<any> {
+    let lastErr: unknown;
+    for (const endpoint of this.urls) {
+      try {
+        return await this.callEndpoint(endpoint, method, params);
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+    throw lastErr instanceof Error ? lastErr : new Error(String(lastErr ?? "Solana RPC failed"));
   }
   async getMintInfo(mint: string): Promise<MintInfo> {
     const empty: MintInfo = { mint, exists: false, decimals: null, supply: null, mintAuthority: null, freezeAuthority: null, top1Pct: null, top10Pct: null };

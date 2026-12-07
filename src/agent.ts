@@ -3,7 +3,7 @@ import { CoinGeckoClient, type PoolsResult } from "./coingecko.js";
 import { KNOWN_SOLANA_DECIMALS } from "./dexscreener.js";
 import { SolanaRpc, isSolanaAddress } from "./solana.js";
 import { scoreRisk } from "./risk.js";
-import { JupiterClient, exitFlag } from "./jupiter.js";
+import { JupiterClient, SELL_SIZES_USD, exitFlag } from "./jupiter.js";
 import { buildAttestation } from "./memo.js";
 
 const usd = (n: number | null) => (n === null || !Number.isFinite(n) ? "n/a" : n === 0 ? "$0" : n >= 1 ? "$" + Math.round(n).toLocaleString("en-US") : "$" + n.toPrecision(3));
@@ -190,8 +190,27 @@ export class Sentinel {
     let risk = pool ? scoreRisk(pool, mintInfo, Date.parse(generatedAt)) : null;
     let exitLiquidity: ExitLiquidity | null = null;
     if (pool && risk && this.deps.jupiter) {
-      const decimals = mintInfo?.decimals ?? KNOWN_SOLANA_DECIMALS[mint] ?? 6;
-      try { exitLiquidity = await this.deps.jupiter.simulateExit(mint, decimals, pool.priceUsd, pool.liquidityUsd); } catch { exitLiquidity = null; }
+      const decimals = mintInfo?.decimals ?? KNOWN_SOLANA_DECIMALS[mint] ?? null;
+      if (decimals === null) {
+        exitLiquidity = {
+          source: "Jupiter quote API (read-only)",
+          status: "unavailable",
+          worstSlippagePct: null,
+          maxSafeExitUsd: null,
+          impliedRealLiquidityUsd: null,
+          paperVsRealRatio: null,
+          probes: SELL_SIZES_USD.map((sellUsd) => ({
+            sellUsd,
+            route: false,
+            outUsd: null,
+            slippagePct: null,
+            priceImpactPct: null,
+            error: "SPL mint decimals unavailable",
+          })),
+        };
+      } else {
+        try { exitLiquidity = await this.deps.jupiter.simulateExit(mint, decimals, pool.priceUsd, pool.liquidityUsd); } catch { exitLiquidity = null; }
+      }
       const f = exitFlag(exitLiquidity);
       if (f) {
         const flags = [...risk.flags, f];

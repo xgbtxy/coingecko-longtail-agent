@@ -1,5 +1,5 @@
 import { CoinGeckoClient } from "./coingecko.js";
-import { SolanaRpc } from "./solana.js";
+import { DEFAULT_SOLANA_RPC_ENDPOINTS, SolanaRpc } from "./solana.js";
 import { JupiterClient, jupiterFixtureFetch } from "./jupiter.js";
 import { Sentinel } from "./agent.js";
 import { fixtureFetch, JUPITER_FIXTURE_TABLE } from "./fixtures.js";
@@ -38,7 +38,11 @@ export function getSentinels(env: WorkerEnv): { demoSentinel: Sentinel; liveSent
         edgeCache: true,
         dexFallback: true,
       }),
-      rpc: new SolanaRpc(env.SOLANA_RPC_URL || undefined),
+      rpc: new SolanaRpc(
+        env.SOLANA_RPC_URL
+          ? [env.SOLANA_RPC_URL, ...DEFAULT_SOLANA_RPC_ENDPOINTS]
+          : DEFAULT_SOLANA_RPC_ENDPOINTS,
+      ),
       jupiter: new JupiterClient({ baseUrl: env.JUPITER_QUOTE_URL || undefined }),
     });
     liveCache.set(sig, liveSentinel);

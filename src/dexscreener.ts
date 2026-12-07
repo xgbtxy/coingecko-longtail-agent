@@ -48,6 +48,10 @@ export const KNOWN_SOLANA_DECIMALS: Record<string, number> = {
   "2zMMhcVQEXDtdE4vsFS7S7D5oUodfJHE8vd1gnBouauv": 6,
   "9BB6NFEcjBCtnNLFko2FqVQBq8HHM13kCyYcdQbgpump": 6,
   "6p6xgHyF7AeE6TZkSmFsko444wqoP15icUSqi2jfGiPN": 6,
+  A7bdiYdS5GjqGFtxf17ppRHtDKPkkRqbKtR27dxvQXaS: 8,
+  "7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs": 8,
+  "3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh": 8,
+  cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij: 8,
 };
 
 const num = (v: unknown): number => {

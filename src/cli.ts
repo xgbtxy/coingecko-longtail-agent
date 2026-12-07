@@ -1,5 +1,5 @@
 import { CoinGeckoClient } from "./coingecko.js";
-import { SolanaRpc } from "./solana.js";
+import { DEFAULT_SOLANA_RPC_ENDPOINTS, SolanaRpc } from "./solana.js";
 import { Sentinel } from "./agent.js";
 import { fixtureFetch, FIXTURE_MINTS, JUPITER_FIXTURE_TABLE } from "./fixtures.js";
 import { JupiterClient, jupiterFixtureFetch } from "./jupiter.js";
@@ -15,7 +15,7 @@ function build(offline: boolean) {
       fetchFn: f,
       ...(offline ? { defaultDataSource: "offline-fixture" as const, dexFallback: false } : {}),
     }),
-    rpc: new SolanaRpc(e.SOLANA_RPC_URL || undefined, f),
+    rpc: new SolanaRpc(e.SOLANA_RPC_URL ? [e.SOLANA_RPC_URL, ...DEFAULT_SOLANA_RPC_ENDPOINTS] : DEFAULT_SOLANA_RPC_ENDPOINTS, f),
     jupiter: new JupiterClient({ baseUrl: e.JUPITER_QUOTE_URL || undefined, fetchFn: offline ? jupiterFixtureFetch(JUPITER_FIXTURE_TABLE) : undefined }),
   });
 }
