@@ -1,4 +1,4 @@
-# Submission: Solana Long-Tail Alpha & Risk Sentinel (`v0.3.1`)
+# Submission: Solana Long-Tail Alpha & Risk Sentinel (`v0.3.2`)
 
 **Track:** [AI Agents - Superteam x CoinGecko Long Tail Hackathon](https://superteam.fun/earn/listing/long-tail-ai-agents-with-coingecko-data)
 **Built:** December 2026 (new project built cleanly within the Dec 1–15 hackathon window)
@@ -10,19 +10,19 @@ An autonomous, non-custodial Solana due-diligence agent that exposes **paper-liq
 ## The Long-Tail Problem
 Thousands of long-tail Solana tokens display healthy "paper liquidity" and millions in 24h volume that evaporate the instant a trader or AI agent tries to sell: wash-traded volume, thin single-sided bins, active mint/freeze authorities, and insider-concentrated supply. Looking at TVL or 24h volume alone gets humans and trading agents rugged.
 
-## What Sentinel `v0.3.1` Delivers
+## What Sentinel `v0.3.2` Delivers
 1. **CoinGecko Onchain Discovery (`GET /scan`)** — Pulls `new_pools`, `trending_pools`, `tokens/{mint}/pools`, and `search/pools` on Solana to surface emerging long-tail opportunities ranked by risk-adjusted score.
 2. **Deterministic Structural + Wash-Trade Scoring (`src/risk.ts`)** — Fuses CoinGecko market telemetry (liquidity/FDV ratio, volume/liquidity turnover, trades-per-unique-trader, buy/sell skew, pool age) with Solana JSON-RPC mint inspection (`mintAuthority`, `freezeAuthority`, top-1 / top-10 holder concentration).
 3. **3-Tier Real Exit-Liquidity Curve (`src/jupiter.ts`)** — Simulates `$500`, `$2,500`, and `$10,000` sells into USDC via the read-only Jupiter quote API, computing `maxSafeExitUsd` (largest tier with `<= 15%` slippage) and `paperVsRealRatio` (e.g., catching a `$60,000` paper pool backed by only `$8,000` real depth = `7.5x` paper illusion).
 4. **Multi-Pool Horizontal Comparison Matrix (`GET /compare` & MCP `compare_longtail_tokens`)** — Compares 2–5 tokens side-by-side by composite safety and executable USDC depth, outputting `recommendedPick` (with an automatic `NO SAFE PICK` guard when all candidates are dangerous) and `highestRiskWarning`.
 5. **Zero-Key Verifiable Reasoning (`src/memo.ts`)** — Hashes every canonical audit decision (SHA-256) into an **unsigned Solana Memo v2 instruction** (`MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr`, `keys: []`). Any user or agent wallet can anchor the audit trail on-chain while Sentinel holds **zero private keys**.
 6. **Agentic Monetization & Ecosystem Distribution** —
-   - **x402 v2 Solana USDC Paywall (`/premium/analyze`)**: Verified on **x402scan** (`0 errors / 0 warnings`), settling native SPL USDC per call without accounts or API keys.
-   - **Streamable HTTP MCP (`/mcp`) + `/llms.txt`**: Published on the **Official MCP Registry** (`io.github.xgbtxy/coingecko-longtail-agent` `v0.3.1`) with full MCP JSON-RPC 2.0 compliance (`notifications/initialized` 202, `ping`, `resources/list`, `prompts/list`, `-32700` parse error) and 3 annotated read-only tools (`scan_longtail`, `analyze_token`, `compare_longtail_tokens`).
+   - **x402 v2 Solana USDC Paywall (`/premium/analyze`)**: Verified on **x402scan** (`0 errors / 0 warnings`), completing full fail-closed facilitator `/verify` -> `/settle` with Base64 `PAYMENT-RESPONSE` settlement receipts without accounts or API keys.
+   - **Streamable HTTP MCP (`/mcp`) + `/llms.txt`**: Published on the **Official MCP Registry** (`io.github.xgbtxy/coingecko-longtail-agent` `v0.3.2`) with full MCP JSON-RPC 2.0 compliance (`notifications/initialized` 202, `ping`, `resources/list`, `prompts/list`, `-32700` parse error) and 3 annotated read-only tools (`scan_longtail`, `analyze_token`, `compare_longtail_tokens`) exposing honest `dataSource` & `fallbackNotice` provenance.
    - **Zero-CDN Interactive Agent Terminal (`GET /`)**: Dark-mode terminal with one-click judge demos, pure inline **SVG Paper Liquidity vs. Real Exit Slippage bar chart**, multi-select pool comparison, and copyable Memo v2 & Claude/Cursor MCP snippets.
 
 ## CoinGecko API Usage & Attribution
-Uses CoinGecko Onchain (`new_pools`, `trending_pools`, `tokens/{mint}/pools`, `search/pools` on `solana`) with Demo & Pro key support (`COINGECKO_API_KEY`, `COINGECKO_PLAN`), scan-to-analyze pool caching, and deterministic offline fixtures (`?demo=1` / `--offline`). **`Data by CoinGecko API`** is prominently displayed in the UI header/footer, visual cards, Markdown reports, `/llms.txt`, OpenAPI spec, and every JSON/MCP response.
+Uses CoinGecko Onchain (`new_pools`, `trending_pools`, `tokens/{mint}/pools`, `search/pools` on `solana`) as Priority #1 with Demo & Pro key support (`COINGECKO_API_KEY`, `COINGECKO_PLAN`), 60s Cloudflare Workers `caches.default` edge caching, automatic keyless GeckoTerminal v2 + real-time DexScreener Solana fallback on upstream `429`/`401`/`5xx` (honestly tagged via `dataSource` & `fallbackNotice`), and deterministic offline fixtures (`?demo=1` / `--offline`). **`Data by CoinGecko API`** is prominently displayed in the UI header/footer, visual cards, Markdown reports, `/llms.txt`, OpenAPI spec, and every JSON/MCP response.
 
 ## Quick Verification
 ```bash

@@ -22,7 +22,7 @@ const liveCache = new Map<string, Sentinel>();
 
 export function getSentinels(env: WorkerEnv): { demoSentinel: Sentinel; liveSentinel: Sentinel } {
   const demoSentinel = (demoCache ??= new Sentinel({
-    cg: new CoinGeckoClient({ fetchFn: fixtureFetch }),
+    cg: new CoinGeckoClient({ fetchFn: fixtureFetch, defaultDataSource: "offline-fixture", dexFallback: false }),
     rpc: new SolanaRpc(undefined, fixtureFetch),
     jupiter: new JupiterClient({ fetchFn: jupiterFixtureFetch(JUPITER_FIXTURE_TABLE) }),
   }));
@@ -35,6 +35,8 @@ export function getSentinels(env: WorkerEnv): { demoSentinel: Sentinel; liveSent
         apiKey: env.COINGECKO_API_KEY || undefined,
         plan: env.COINGECKO_PLAN === "pro" ? "pro" : "demo",
         cacheTtlMs: 60_000,
+        edgeCache: true,
+        dexFallback: true,
       }),
       rpc: new SolanaRpc(env.SOLANA_RPC_URL || undefined),
       jupiter: new JupiterClient({ baseUrl: env.JUPITER_QUOTE_URL || undefined }),

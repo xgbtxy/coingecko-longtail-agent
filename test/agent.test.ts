@@ -7,7 +7,10 @@ import { scoreRisk } from "../src/risk.js";
 import { fixtureFetch, FIXTURE_MINTS } from "../src/fixtures.js";
 import { createApp } from "../src/server.js";
 import { handleWeb } from "../src/app.js";
-import { paymentRequirements, SOLANA_MAINNET, verifyPayment } from "../src/x402.js";
+import { paymentRequirements, settlePayment, SOLANA_MAINNET, verifyAndSettlePayment, verifyPayment } from "../src/x402.js";
+import { parseDexScreenerPair } from "../src/dexscreener.js";
+import fs from "node:fs";
+import path from "node:path";
 import { ATTRIBUTION, SOLANA_USDC_MINT } from "../src/types.js";
 
 const mk = () => new Sentinel({ cg: new CoinGeckoClient({ fetchFn: fixtureFetch }), rpc: new SolanaRpc(undefined, fixtureFetch) });
@@ -166,6 +169,9 @@ describe("http server", () => {
       expect((await r402.json()).accepts[0].network).toBe(SOLANA_MAINNET);
       const paid = await fetch(`${b}/premium/analyze?q=${FIXTURE_MINTS.rug}`, { headers: { "x-payment": "dev-paid" } });
       expect(paid.status).toBe(200);
+      expect(paid.headers.get("PAYMENT-RESPONSE")).toBeTruthy();
+      const decodedReceipt = JSON.parse(atob(paid.headers.get("PAYMENT-RESPONSE")!));
+      expect(decodedReceipt.success).toBe(true);
       const pj = await paid.json(); expect(pj.mode).toBe("premium"); expect(pj.markdown).toContain("Data by CoinGecko API");
     });
   });
@@ -181,7 +187,7 @@ describe("http server", () => {
     await withServer({ payTo: "", priceUsdc: 0.02 }, async (b) => {
       const post = (body: unknown) => fetch(`${b}/mcp`, { method: "POST", body: JSON.stringify(body) }).then((r) => r.json());
       const init = await post({ jsonrpc: "2.0", id: 0, method: "initialize" });
-      expect(init.result.serverInfo.version).toBe("0.3.1");
+      expect(init.result.serverInfo.version).toBe("0.3.2");
       expect(init.result.capabilities).toEqual({ tools: { listChanged: false } });
       const tools = (await post({ jsonrpc: "2.0", id: 1, method: "tools/list" })).result.tools;
       expect(tools).toHaveLength(3);
@@ -386,7 +392,7 @@ describe("live scan -> analyze continuity", () => {
     const d = await mkLive().analyze(MINT);
     expect(d.risk).not.toBeNull();
   });
-  it("GET / html renders picks quick buttons, v0.3.1 visual terminal, SVG chart, and compare controls", async () => {
+  it("GET / html renders picks quick buttons, v0.3.2 visual terminal, SVG chart, and compare controls", async () => {
     const html = await (await handleWeb(new Request("https://w.test/"), { sentinel: mk(), x402: { payTo: "", priceUsdc: 0.02 } })).text();
     expect(html).toContain('id="picks"');
     expect(html).toContain("renderPicks");
@@ -408,7 +414,7 @@ describe("live scan -> analyze continuity", () => {
   });
 });
 
-describe("v0.3.1 compare matrix, /compare route, /llms.txt, and x402scan openapi", () => {
+describe("v0.3.2 compare matrix, /compare route, /llms.txt, and x402scan openapi", () => {
   it("Sentinel.compare ranks solid > wash > rug and flags unsafe cohorts", async () => {
     const c = await mkJ().compare([FIXTURE_MINTS.rug, FIXTURE_MINTS.wash, FIXTURE_MINTS.solid]);
     expect(c.attribution).toBe(ATTRIBUTION);
@@ -457,7 +463,7 @@ describe("v0.3.1 compare matrix, /compare route, /llms.txt, and x402scan openapi
     expect(r.status).toBe(200);
     expect(r.headers.get("content-type")).toContain("text/plain");
     const txt = await r.text();
-    expect(txt).toContain("v0.3.1");
+    expect(txt).toContain("v0.3.2");
     expect(txt).toContain("Data by CoinGecko API");
     expect(txt).toContain("/compare?q=");
     expect(txt).toContain("compare_longtail_tokens");
@@ -465,10 +471,10 @@ describe("v0.3.1 compare matrix, /compare route, /llms.txt, and x402scan openapi
     expect(txt).toContain(SOLANA_USDC_MINT);
   });
 
-  it("GET /openapi.json & /.well-known/x402 reflect v0.3.1 and x402scan compliance", async () => {
+  it("GET /openapi.json & /.well-known/x402 reflect v0.3.2 and x402scan compliance", async () => {
     const opts = { sentinel: mk(), x402: { payTo: "BZzBzvG71psSKW9GHovEQvdhoF6hRNVJe6yWEyjYP1k3", priceUsdc: 0.02 } };
     const oa: any = await (await handleWeb(new Request("https://w.test/openapi.json"), opts)).json();
-    expect(oa.info.version).toBe("0.3.1");
+    expect(oa.info.version).toBe("0.3.2");
     expect(oa.paths["/compare"].get.security).toEqual([]);
     expect(oa.paths["/compare"].get.responses["200"].content["application/json"].schema.required).toEqual(
       expect.arrayContaining(["attribution", "count", "matrix", "recommendedPick", "highestRiskWarning"]),
@@ -476,7 +482,7 @@ describe("v0.3.1 compare matrix, /compare route, /llms.txt, and x402scan openapi
     expect(oa.paths["/premium/analyze"].get["x-payment-info"].price.amount).toBe("0.020000");
 
     const wk: any = await (await handleWeb(new Request("https://w.test/.well-known/x402"), opts)).json();
-    expect(wk.version).toBe("0.3.1");
+    expect(wk.version).toBe("0.3.2");
     expect(wk.resources).toEqual(["https://w.test/premium/analyze"]);
     expect(wk.endpoints.freeCompare).toContain("/compare");
     expect(wk.endpoints.llmsTxt).toBe("/llms.txt");
@@ -498,7 +504,7 @@ describe("v0.3.1 compare matrix, /compare route, /llms.txt, and x402scan openapi
   });
 });
 
-describe("v0.3.1 Glama A-grade MCP protocol, x402 resources, backlink & boundary hardening", () => {
+describe("v0.3.2 Glama A-grade MCP protocol, x402 resources, backlink & boundary hardening", () => {
   const opts = () => ({
     sentinel: mk(),
     demoSentinel: mkJ(),
@@ -535,7 +541,7 @@ describe("v0.3.1 Glama A-grade MCP protocol, x402 resources, backlink & boundary
     const init2503 = await (await mcpPost(JSON.stringify({ jsonrpc: "2.0", id: 13, method: "initialize", params: { protocolVersion: "2025-03-26" } }), o)).json();
     expect(init2503.result.protocolVersion).toBe("2025-03-26");
     expect(init2503.result.capabilities).toEqual({ tools: { listChanged: false } });
-    expect(init2503.result.serverInfo.version).toBe("0.3.1");
+    expect(init2503.result.serverInfo.version).toBe("0.3.2");
 
     const init2511 = await (await mcpPost(JSON.stringify({ jsonrpc: "2.0", id: 14, method: "initialize", params: { protocolVersion: "2025-11-25" } }), o)).json();
     expect(init2511.result.protocolVersion).toBe("2025-11-25");
@@ -662,5 +668,358 @@ describe("v0.3.1 Glama A-grade MCP protocol, x402 resources, backlink & boundary
     const extreme = await jup.simulateExit(FIXTURE_MINTS.solid, 999, 1e-308);
     expect(extreme.probes).toHaveLength(3);
     expect(extreme.probes.every((p) => !p.route && p.error === "invalid swap amount")).toBe(true);
+  });
+});
+
+describe("v0.3.2 hotfix: CoinGecko 429 -> DexScreener Solana fallback, edge cache, MCP provenance, and x402 verify+settle", () => {
+  const BONK_MINT = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263";
+  const JUP_MINT = "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN";
+  const SOL_MINT = "So11111111111111111111111111111111111111112";
+
+  const dexPairs = {
+    bonk: {
+      chainId: "solana",
+      dexId: "orca",
+      pairAddress: "BonkPool11111111111111111111111111111111111",
+      baseToken: { address: BONK_MINT, name: "Bonk", symbol: "BONK" },
+      quoteToken: { address: SOL_MINT, name: "Wrapped SOL", symbol: "SOL" },
+      priceUsd: "0.000025",
+      txns: { h24: { buys: 4100, sells: 3900 } },
+      volume: { h24: 1_250_000 },
+      priceChange: { h1: 1.2, h24: 6.4 },
+      liquidity: { usd: 850_000 },
+      fdv: 2_100_000_000,
+      marketCap: 1_900_000_000,
+      pairCreatedAt: Date.parse("2023-01-01T00:00:00Z"),
+    },
+    jup: {
+      chainId: "solana",
+      dexId: "meteora",
+      pairAddress: "JupPool111111111111111111111111111111111111",
+      baseToken: { address: JUP_MINT, name: "Jupiter", symbol: "JUP" },
+      quoteToken: { address: SOL_MINT, name: "Wrapped SOL", symbol: "SOL" },
+      priceUsd: "0.85",
+      txns: { h24: { buys: 2100, sells: 1900 } },
+      volume: { h24: 3_400_000 },
+      priceChange: { h1: 0.5, h24: 3.2 },
+      liquidity: { usd: 2_100_000 },
+      fdv: 8_500_000_000,
+      marketCap: 1_200_000_000,
+      pairCreatedAt: Date.parse("2024-01-31T00:00:00Z"),
+    },
+    sol: {
+      chainId: "solana",
+      dexId: "orca",
+      pairAddress: "SolPool111111111111111111111111111111111111",
+      baseToken: { address: SOL_MINT, name: "Wrapped SOL", symbol: "SOL" },
+      quoteToken: { address: SOLANA_USDC_MINT, name: "USD Coin", symbol: "USDC" },
+      priceUsd: "180.50",
+      txns: { h24: { buys: 42000, sells: 41000 } },
+      volume: { h24: 62_000_000 },
+      priceChange: { h1: 0.3, h24: 2.1 },
+      liquidity: { usd: 15_000_000 },
+      pairCreatedAt: Date.parse("2023-06-30T00:00:00Z"),
+    },
+    ethJunk: {
+      chainId: "ethereum",
+      dexId: "uniswap",
+      pairAddress: "0xEthPair",
+      baseToken: { address: "0xEthBonk", name: "Bonk", symbol: "BONK" },
+      quoteToken: { address: "0xWeth", name: "WETH", symbol: "WETH" },
+      priceUsd: "999",
+      liquidity: { usd: 999_999_999 },
+      volume: { h24: 999_999_999 },
+    },
+  };
+
+  function make429WithDexFetch(): typeof fetch {
+    return (async (input: RequestInfo | URL) => {
+      const u = String(input);
+      if (u.includes("api.coingecko.com") || u.includes("api.geckoterminal.com")) {
+        return new Response("rate limited", { status: 429 });
+      }
+      if (u.includes("api.dexscreener.com/token-boosts/latest/v1")) {
+        return new Response(JSON.stringify([
+          { chainId: "ethereum", tokenAddress: "0xEthToken" },
+          { chainId: "solana", tokenAddress: BONK_MINT },
+        ]), { status: 200 });
+      }
+      if (u.includes("api.dexscreener.com/token-boosts/top/v1")) {
+        return new Response(JSON.stringify([
+          { chainId: "solana", tokenAddress: JUP_MINT },
+        ]), { status: 200 });
+      }
+      if (u.includes("api.dexscreener.com/tokens/v1/solana/")) {
+        const list = [];
+        if (u.includes(BONK_MINT)) list.push(dexPairs.bonk, dexPairs.ethJunk);
+        if (u.includes(JUP_MINT)) list.push(dexPairs.jup);
+        return new Response(JSON.stringify(list), { status: 200 });
+      }
+      if (u.includes(`api.dexscreener.com/latest/dex/tokens/${BONK_MINT}`)) {
+        return new Response(JSON.stringify({ pairs: [dexPairs.ethJunk, dexPairs.bonk] }), { status: 200 });
+      }
+      if (u.includes(`api.dexscreener.com/latest/dex/tokens/${JUP_MINT}`)) {
+        return new Response(JSON.stringify({ pairs: [dexPairs.jup] }), { status: 200 });
+      }
+      if (u.includes(`api.dexscreener.com/latest/dex/tokens/${SOL_MINT}`)) {
+        return new Response(JSON.stringify({ pairs: [dexPairs.sol, dexPairs.bonk] }), { status: 200 });
+      }
+      return new Response("not found", { status: 404 });
+    }) as typeof fetch;
+  }
+
+  const liveJupFetch = jupiterFixtureFetch({
+    [BONK_MINT]: { priceUsd: 0.000025, liquidityUsd: 850_000 },
+    [JUP_MINT]: { priceUsd: 0.85, liquidityUsd: 2_100_000 },
+    [SOL_MINT]: { priceUsd: 180.5, liquidityUsd: 15_000_000 },
+  });
+
+  it("parseDexScreenerPair strictly filters chainId === 'solana'", () => {
+    expect(parseDexScreenerPair(dexPairs.ethJunk)).toBeNull();
+    const bonk = parseDexScreenerPair(dexPairs.bonk);
+    expect(bonk?.mint).toBe(BONK_MINT);
+    expect(bonk?.name).toBe("BONK / SOL");
+    expect(bonk?.liquidityUsd).toBe(850_000);
+    expect(bonk?.buys24h).toBe(4100);
+  });
+
+  it("CoinGecko 429 automatically falls back to live DexScreener Solana + Jupiter for /scan, /analyze BONK & JUP, /compare SOL,JUP, and MCP (preserving dataSource & fallbackNotice)", async () => {
+    const cg = new CoinGeckoClient({ fetchFn: make429WithDexFetch(), cacheTtlMs: 60_000 });
+    const liveSentinel = new Sentinel({
+      cg,
+      rpc: new SolanaRpc(undefined, (async () => new Response(JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        result: { value: { data: { parsed: { type: "mint", info: { decimals: 6, supply: "1000000000000", mintAuthority: null, freezeAuthority: null } } } } },
+      }))) as typeof fetch),
+      jupiter: new JupiterClient({ fetchFn: liveJupFetch }),
+    });
+    const o = { sentinel: liveSentinel, demoSentinel: mkJ(), x402: { payTo: "BZzBzvG71psSKW9GHovEQvdhoF6hRNVJe6yWEyjYP1k3", priceUsdc: 0.02 } };
+
+    // /scan returns real Solana pools from DexScreener (NOT 3 offline fixtures)
+    const scanRes = await handleWeb(new Request("https://w.test/scan?limit=5"), o);
+    expect(scanRes.status).toBe(200);
+    const scanJson: any = await scanRes.json();
+    expect(scanJson.dataSource).toBe("dexscreener-solana-fallback");
+    expect(scanJson.fallbackNotice).toContain("429");
+    expect(scanJson.results.map((r: any) => r.mint)).toEqual(expect.arrayContaining([BONK_MINT, JUP_MINT]));
+    expect(scanJson.results.map((r: any) => r.mint)).not.toContain(FIXTURE_MINTS.rug);
+
+    // /analyze?q=BONK returns real non-empty price, liquidity, risk score, and exit curve (never 404 or UNKNOWN)
+    const bonkRes = await handleWeb(new Request("https://w.test/analyze?q=BONK"), o);
+    expect(bonkRes.status).toBe(200);
+    const bonk: any = await bonkRes.json();
+    expect(bonk.mint).toBe(BONK_MINT);
+    expect(bonk.priceUsd).toBeGreaterThan(0);
+    expect(bonk.liquidityUsd).toBe(850_000);
+    expect(bonk.riskScore).not.toBeNull();
+    expect(bonk.level).not.toBeNull();
+    expect(bonk.verdict).not.toMatch(/UNKNOWN/);
+    expect(bonk.dataSource).toBe("dexscreener-solana-fallback");
+    expect(bonk.fallbackNotice).toBeTruthy();
+
+    // /analyze?q=JUP returns real JUP data
+    const jupRes = await handleWeb(new Request("https://w.test/analyze?q=JUP"), o);
+    expect(jupRes.status).toBe(200);
+    const jup: any = await jupRes.json();
+    expect(jup.mint).toBe(JUP_MINT);
+    expect(jup.priceUsd).toBe(0.85);
+    expect(jup.riskScore).not.toBeNull();
+    expect(jup.dataSource).toBe("dexscreener-solana-fallback");
+
+    // /compare?q=SOL,JUP returns real SOL & JUP (filters baseToken === SOL_MINT, not BONK/SOL!)
+    const cmpRes = await handleWeb(new Request("https://w.test/compare?q=SOL,JUP"), o);
+    expect(cmpRes.status).toBe(200);
+    const cmp: any = await cmpRes.json();
+    expect(cmp.count).toBe(2);
+    expect(cmp.dataSource).toBe("dexscreener-solana-fallback");
+    expect(cmp.fallbackNotice).toBeTruthy();
+    expect(cmp.matrix.map((r: any) => r.mint)).toEqual(expect.arrayContaining([SOL_MINT, JUP_MINT]));
+    for (const row of cmp.matrix) {
+      expect(row.priceUsd).toBeGreaterThan(0);
+      expect(row.riskScore).not.toBeNull();
+      expect(row.level).not.toBeNull();
+    }
+
+    // POST /mcp analyze_token("BONK") preserves dataSource and non-empty fallbackNotice in freeView()
+    const mcpRes = await handleWeb(new Request("https://w.test/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 99, method: "tools/call", params: { name: "analyze_token", arguments: { target: "BONK" } } }),
+    }), o);
+    expect(mcpRes.status).toBe(200);
+    const mcpJson: any = await mcpRes.json();
+    const toolOut = JSON.parse(mcpJson.result.content[0].text);
+    expect(toolOut.mint).toBe(BONK_MINT);
+    expect(toolOut.priceUsd).toBeGreaterThan(0);
+    expect(toolOut.dataSource).toBe("dexscreener-solana-fallback");
+    expect(toolOut.fallbackNotice).toBeTruthy();
+  });
+
+  it("never overwrites real mints/queries with 3-coin offline fixture when ALL live upstreams fail (returns 503 instead of fake 404/UNKNOWN)", async () => {
+    const allDown = new Sentinel({
+      cg: new CoinGeckoClient({ fetchFn: (async () => new Response("limit", { status: 429 })) as typeof fetch }),
+      rpc: new SolanaRpc(undefined, fixtureFetch),
+    });
+    const o = { sentinel: allDown, demoSentinel: mkJ(), x402: { payTo: "", priceUsdc: 0.02 } };
+
+    const bonkDown = await handleWeb(new Request("https://w.test/analyze?q=BONK"), o);
+    expect(bonkDown.status).toBe(503);
+    const bonkBody: any = await bonkDown.json();
+    expect(bonkBody.dataSource).toBe("unavailable");
+    expect(bonkBody.verdict).toBeUndefined();
+
+    const mintDown = await handleWeb(new Request(`https://w.test/analyze?q=${BONK_MINT}`), o);
+    expect(mintDown.status).toBe(503);
+    const mintBody: any = await mintDown.json();
+    expect(mintBody.dataSource).toBe("unavailable");
+
+    // Explicit ?demo=1 still works deterministically
+    const explicitDemo = await handleWeb(new Request(`https://w.test/analyze?q=${FIXTURE_MINTS.rug}&demo=1`), o);
+    expect(explicitDemo.status).toBe(200);
+    const demoBody: any = await explicitDemo.json();
+    expect(demoBody.level).toBe("CRITICAL");
+  });
+
+  it("uses Cloudflare Workers caches.default 60s edge cache to prevent duplicate upstream fetches", async () => {
+    const store = new Map<string, Response>();
+    const prevCaches = (globalThis as any).caches;
+    (globalThis as any).caches = {
+      default: {
+        match: async (k: string) => store.get(k)?.clone(),
+        put: async (k: string, r: Response) => { store.set(k, r.clone()); },
+      },
+    };
+    try {
+      let fetchCount = 0;
+      const countingFetch = (async (input: RequestInfo | URL) => {
+        fetchCount += 1;
+        return make429WithDexFetch()(input);
+      }) as typeof fetch;
+
+      // First isolate populates caches.default
+      const cg1 = new CoinGeckoClient({ fetchFn: countingFetch, cacheTtlMs: 60_000, edgeCache: true });
+      const first = await cg1.tokenPoolsMeta(BONK_MINT);
+      expect(first.dataSource).toBe("dexscreener-solana-fallback");
+      expect(first.pools[0].mint).toBe(BONK_MINT);
+      const callsAfterFirst = fetchCount;
+      expect(callsAfterFirst).toBeGreaterThan(0);
+
+      // Fresh isolate (empty in-memory Map) reads directly from caches.default with 0 upstream calls
+      const cg2 = new CoinGeckoClient({ fetchFn: countingFetch, cacheTtlMs: 60_000, edgeCache: true });
+      const second = await cg2.tokenPoolsMeta(BONK_MINT);
+      expect(second.dataSource).toBe("dexscreener-solana-fallback");
+      expect(second.fallbackNotice).toBeTruthy();
+      expect(second.pools[0].mint).toBe(BONK_MINT);
+      expect(fetchCount).toBe(callsAfterFirst);
+    } finally {
+      if (prevCaches === undefined) delete (globalThis as any).caches;
+      else (globalThis as any).caches = prevCaches;
+    }
+  });
+
+  it("x402 facilitator executes verify -> settle flow, emits Base64 PAYMENT-RESPONSE on success, and fails closed on settlement rejection", async () => {
+    const cfg = {
+      payTo: "BZzBzvG71psSKW9GHovEQvdhoF6hRNVJe6yWEyjYP1k3",
+      priceUsdc: 0.02,
+      resource: "https://w.test/premium/analyze?q=" + FIXTURE_MINTS.rug,
+      facilitatorUrl: "https://facilitator.test",
+    };
+
+    // 1. Happy path: /verify -> /settle -> 200 + PAYMENT-RESPONSE
+    const calls: string[] = [];
+    const okFac = (async (url: RequestInfo | URL) => {
+      const s = String(url);
+      calls.push(new URL(s).pathname);
+      if (s.endsWith("/verify")) return new Response(JSON.stringify({ isValid: true, payer: "PayerPubkey111" }), { status: 200 });
+      if (s.endsWith("/settle")) {
+        return new Response(JSON.stringify({
+          success: true,
+          transaction: "5xSolanaTxSignatureMock123",
+          network: SOLANA_MAINNET,
+          payer: "PayerPubkey111",
+        }), { status: 200 });
+      }
+      return new Response("not found", { status: 404 });
+    }) as typeof fetch;
+
+    const direct = await verifyAndSettlePayment(btoa(JSON.stringify({ payload: "signed" })), { ...cfg, fetchFn: okFac });
+    expect(direct.ok).toBe(true);
+    expect(calls).toEqual(["/verify", "/settle"]);
+
+    calls.length = 0;
+    const paidRes = await handleWeb(
+      new Request(`https://w.test/premium/analyze?q=${FIXTURE_MINTS.rug}`, {
+        headers: { "PAYMENT-SIGNATURE": btoa(JSON.stringify({ payload: "signed" })) },
+      }),
+      { sentinel: mkJ(), x402: { payTo: cfg.payTo, priceUsdc: 0.02, facilitatorUrl: cfg.facilitatorUrl, fetchFn: okFac } },
+    );
+    expect(paidRes.status).toBe(200);
+    expect(calls).toEqual(["/verify", "/settle"]);
+    const payRespHdr = paidRes.headers.get("PAYMENT-RESPONSE");
+    expect(payRespHdr).toBeTruthy();
+    const receipt = JSON.parse(atob(payRespHdr!));
+    expect(receipt).toMatchObject({ success: true, transaction: "5xSolanaTxSignatureMock123", network: SOLANA_MAINNET, payer: "PayerPubkey111" });
+    const paidBody: any = await paidRes.json();
+    expect(paidBody.mode).toBe("premium");
+    expect(paidBody.markdown).toContain("Data by CoinGecko API");
+
+    // 2. Fail-closed: /verify passes, /settle rejects -> HTTP 402, NO premium dossier, NO PAYMENT-RESPONSE
+    const failCalls: string[] = [];
+    const settleFailFac = (async (url: RequestInfo | URL) => {
+      const s = String(url);
+      failCalls.push(new URL(s).pathname);
+      if (s.endsWith("/verify")) return new Response(JSON.stringify({ isValid: true }), { status: 200 });
+      return new Response(JSON.stringify({ success: false, errorReason: "insufficient_funds" }), { status: 200 });
+    }) as typeof fetch;
+
+    const failRes = await handleWeb(
+      new Request(`https://w.test/premium/analyze?q=${FIXTURE_MINTS.rug}`, {
+        headers: { "PAYMENT-SIGNATURE": btoa(JSON.stringify({ payload: "signed" })) },
+      }),
+      { sentinel: mkJ(), x402: { payTo: cfg.payTo, priceUsdc: 0.02, facilitatorUrl: cfg.facilitatorUrl, fetchFn: settleFailFac } },
+    );
+    expect(failRes.status).toBe(402);
+    expect(failCalls).toEqual(["/verify", "/settle"]);
+    expect(failRes.headers.get("PAYMENT-RESPONSE")).toBeNull();
+    const failBody: any = await failRes.json();
+    expect(failBody.error).toBe("payment settlement failed");
+    expect(failBody.settlementError).toContain("insufficient_funds");
+    expect(failBody.markdown).toBeUndefined();
+    expect(failBody.premium).toBeUndefined();
+
+    // 3. Fail-closed: /settle HTTP 500 -> settlePayment returns ok: false
+    const settle500 = await settlePayment("tok", {
+      ...cfg,
+      fetchFn: (async () => new Response("boom", { status: 500 })) as typeof fetch,
+    });
+    expect(settle500.ok).toBe(false);
+
+    // 4. /verify fails -> /settle is NEVER called
+    const verifyFailCalls: string[] = [];
+    const verifyFailFac = (async (url: RequestInfo | URL) => {
+      verifyFailCalls.push(new URL(String(url)).pathname);
+      return new Response(JSON.stringify({ isValid: false }), { status: 200 });
+    }) as typeof fetch;
+    const vFailRes = await handleWeb(
+      new Request(`https://w.test/premium/analyze?q=${FIXTURE_MINTS.rug}`, {
+        headers: { "x-payment": "bad-sig" },
+      }),
+      { sentinel: mkJ(), x402: { payTo: cfg.payTo, priceUsdc: 0.02, facilitatorUrl: cfg.facilitatorUrl, fetchFn: verifyFailFac } },
+    );
+    expect(vFailRes.status).toBe(402);
+    expect(verifyFailCalls).toEqual(["/verify"]);
+  });
+
+  it("SUBMISSION.md and package.json fixture mints are exact 40-char FIXTURE_MINTS matches", () => {
+    const root = path.resolve(import.meta.dirname, "..");
+    const submission = fs.readFileSync(path.join(root, "SUBMISSION.md"), "utf8");
+    const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+    for (const mint of Object.values(FIXTURE_MINTS)) {
+      expect(mint).toHaveLength(40);
+      expect(submission).toContain(mint);
+    }
+    expect(submission).not.toMatch(/FixtureMint1{25,}/);
+    expect(pkg.scripts.demo).toContain(FIXTURE_MINTS.rug);
   });
 });

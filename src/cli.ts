@@ -9,7 +9,12 @@ function build(offline: boolean) {
   const f = offline ? fixtureFetch : undefined;
   const e = process.env;
   return new Sentinel({
-    cg: new CoinGeckoClient({ apiKey: e.COINGECKO_API_KEY || undefined, plan: e.COINGECKO_PLAN === "pro" ? "pro" : "demo", fetchFn: f }),
+    cg: new CoinGeckoClient({
+      apiKey: e.COINGECKO_API_KEY || undefined,
+      plan: e.COINGECKO_PLAN === "pro" ? "pro" : "demo",
+      fetchFn: f,
+      ...(offline ? { defaultDataSource: "offline-fixture" as const, dexFallback: false } : {}),
+    }),
     rpc: new SolanaRpc(e.SOLANA_RPC_URL || undefined, f),
     jupiter: new JupiterClient({ baseUrl: e.JUPITER_QUOTE_URL || undefined, fetchFn: offline ? jupiterFixtureFetch(JUPITER_FIXTURE_TABLE) : undefined }),
   });

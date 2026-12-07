@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.xgbtxy/coingecko-longtail-agent",
   "description": "Solana long-tail token due-diligence & exit-liquidity MCP server (Data by CoinGecko API).",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "repository": { "url": "https://github.com/xgbtxy/coingecko-longtail-agent", "source": "github" },
   "remotes": [
     { "type": "streamable-http", "url": "https://coingecko-longtail-agent.yan8925298.workers.dev/mcp" }

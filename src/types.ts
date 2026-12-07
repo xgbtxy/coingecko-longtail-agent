@@ -1,6 +1,13 @@
 export const ATTRIBUTION = "Data by CoinGecko API";
 export const SOLANA_USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 
+export type DataSource =
+  | "coingecko-pro"
+  | "coingecko-onchain"
+  | "geckoterminal-v2"
+  | "dexscreener-solana-fallback"
+  | "offline-fixture";
+
 export interface Pool {
   address: string;
   name: string;
@@ -62,6 +69,8 @@ export interface Dossier {
   exitLiquidity?: ExitLiquidity | null;
   attestation?: Attestation;
   attribution: typeof ATTRIBUTION;
+  dataSource?: DataSource;
+  fallbackNotice?: string;
   generatedAt: string;
   mode: "free" | "premium";
   mint: string;
@@ -95,6 +104,8 @@ export interface CompareEntry {
 
 export interface CompareResult {
   attribution: typeof ATTRIBUTION;
+  dataSource?: DataSource;
+  fallbackNotice?: string;
   generatedAt: string;
   count: number;
   matrix: CompareEntry[];

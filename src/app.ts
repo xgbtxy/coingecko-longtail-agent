@@ -1,9 +1,9 @@
 import { ATTRIBUTION, SOLANA_USDC_MINT } from "./types.js";
 import type { Sentinel } from "./agent.js";
 import { FIXTURE_MINTS } from "./fixtures.js";
-import { paymentRequiredResponse, SOLANA_MAINNET, verifyPayment, type X402Config } from "./x402.js";
+import { paymentRequiredResponse, settlementFailedResponse, settlePayment, SOLANA_MAINNET, verifyPaymentDetailed, type X402Config } from "./x402.js";
 
-export const VERSION = "0.3.1";
+export const VERSION = "0.3.2";
 
 const SUPPORTED_MCP_VERSIONS = new Set(["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]);
 const DEFAULT_MCP_VERSION = "2025-06-18";
@@ -106,7 +106,7 @@ function clampLimit(raw: unknown, def = 10, max = 50): number {
   return Math.min(max, Math.max(1, Math.trunc(n)));
 }
 
-async function withRateLimitFallback<T>(
+async function withScanFallback<T extends Record<string, unknown>>(
   live: () => Promise<T>,
   demo?: () => Promise<T>,
 ): Promise<T & { fallbackNotice?: string }> {
@@ -114,9 +114,13 @@ async function withRateLimitFallback<T>(
     return (await live()) as T & { fallbackNotice?: string };
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
-    if (demo && /HTTP (401|403|429)/.test(msg)) {
+    if (demo && /HTTP (401|403|429|5\d\d)|network error/i.test(msg)) {
       const out = (await demo()) as T & { fallbackNotice?: string };
-      return { ...out, fallbackNotice: `Upstream keyless rate-limit (${msg}); showing deterministic fixture sample` };
+      return {
+        ...out,
+        dataSource: "offline-fixture",
+        fallbackNotice: `All live upstreams unavailable (${msg}); showing deterministic fixture sample`,
+      };
     }
     throw e;
   }
@@ -125,6 +129,8 @@ async function withRateLimitFallback<T>(
 function freeView(d: Awaited<ReturnType<Sentinel["analyze"]>>) {
   return {
     attribution: ATTRIBUTION,
+    dataSource: d.dataSource ?? "coingecko-onchain",
+    ...(d.fallbackNotice ? { fallbackNotice: d.fallbackNotice } : {}),
     mode: "free" as const,
     mint: d.mint,
     name: d.pool?.name ?? null,
@@ -177,7 +183,7 @@ function buildLlmsTxt(origin: string, payTo: string, priceUsdc: number): string 
     `- Asset (SPL USDC): \`${SOLANA_USDC_MINT}\``,
     `- Price: \`${priceUsdc} USDC\` (\`${Math.round(priceUsdc * 1_000_000)}\` base units, 6 decimals)`,
     `- Recipient (\`payTo\`): \`${payTo || "configured via X402_PAY_TO"}\``,
-    "- Flow: Unpaid GET returns HTTP `402` with base64 `PAYMENT-REQUIRED` header; resend with `PAYMENT-SIGNATURE` (or `X-PAYMENT`) header verified via facilitator.",
+    "- Flow: Unpaid GET returns HTTP `402` with base64 `PAYMENT-REQUIRED` header; resend with `PAYMENT-SIGNATURE` (or `X-PAYMENT`) header verified via facilitator `/verify` and settled via `/settle` (fail-closed) with a Base64 `PAYMENT-RESPONSE` settlement receipt header.",
     "",
     "## Security & Attribution",
     "- 100% Read-Only & Non-Custodial: The agent holds zero private keys and never signs or broadcasts transactions.",
@@ -430,7 +436,9 @@ function renderAnalyzeView(j){
 function renderScanView(j){
   const rs=Array.isArray(j.results)?j.results:[];
   selectedMints=new Set();
-  let h='<div class="card"><h2><span>Solana Long-Tail Pool Scan ('+rs.length+' pools)</span><div style="display:flex;gap:8px;align-items:center"><button id="pickTop3" type="button">Select Top 3</button><button id="compareSelectedBtn" class="btn-warn" type="button" disabled>Compare Selected (0/4)</button></div></h2>';
+  let h='';
+  if(j.fallbackNotice)h+='<div class="card" style="border-color:#f5c542;color:#f5c542">'+esc(j.fallbackNotice)+'</div>';
+  h+='<div class="card"><h2><span>Solana Long-Tail Pool Scan ('+rs.length+' pools)'+(j.dataSource?' <span class="badge">'+esc(j.dataSource)+'</span>':'')+'</span><div style="display:flex;gap:8px;align-items:center"><button id="pickTop3" type="button">Select Top 3</button><button id="compareSelectedBtn" class="btn-warn" type="button" disabled>Compare Selected (0/4)</button></div></h2>';
   h+='<div style="color:#88a0b8;font-size:12px;margin-bottom:8px">Check 2 to 4 pools below and click <b>Compare Selected</b> to run side-by-side 3-tier Jupiter exit-liquidity comparison.</div>';
   h+='<div style="overflow-x:auto"><table><thead><tr><th>Pick</th><th>Pool</th><th>Risk Level</th><th>Anomaly</th><th>Paper Liq</th><th>24h Vol</th><th>Opportunity</th><th>Action</th></tr></thead><tbody>';
   rs.forEach(function(r){
@@ -474,7 +482,9 @@ function renderScanView(j){
 
 function renderCompareView(j){
   const rec=j.recommendedPick||{},warn=j.highestRiskWarning||{};
-  let h='<div class="grid2">';
+  let h='';
+  if(j.fallbackNotice)h+='<div class="card" style="border-color:#f5c542;color:#f5c542">'+esc(j.fallbackNotice)+'</div>';
+  h+='<div class="grid2">';
   h+='<div class="card" style="border-color:'+(rec.safe?'rgba(46,229,157,.5)':'rgba(245,197,66,.5)')+';margin-bottom:0"><h3><span>Recommended Pick</span><span class="lvl lvl-'+esc(rec.level||'UNKNOWN')+'">'+(rec.safe?'SAFE LEADER':'CAUTION')+'</span></h3><div style="color:#dce7f3">'+esc(rec.summary||'')+'</div></div>';
   h+='<div class="card" style="border-color:rgba(255,77,109,.55);margin-bottom:0"><h3><span>Highest Risk Warning</span><span class="lvl lvl-CRITICAL">TRAP ALERT</span></h3><div style="color:#dce7f3">'+esc(warn.summary||'')+'</div></div>';
   h+='</div>';
@@ -562,8 +572,8 @@ document.getElementById('compareBtn').onclick=function(){run('/compare?q='+encod
 document.getElementById('premium').onclick=function(){run('/premium/analyze?q='+encodeURIComponent(q.value.trim()),dev.checked?{'x-payment':'dev-paid'}:{})};
 </script></body></html>`;
 
-function json(code: number, body: unknown): Response {
-  return new Response(JSON.stringify(body), { status: code, headers: { "content-type": "application/json", ...CORS } });
+function json(code: number, body: unknown, extraHeaders: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), { status: code, headers: { "content-type": "application/json", ...CORS, ...extraHeaders } });
 }
 
 export async function handleWeb(req: Request, o: ServerOpts): Promise<Response> {
@@ -719,11 +729,8 @@ export async function handleWeb(req: Request, o: ServerOpts): Promise<Response> 
       if (req.method !== "GET") return methodNotAllowed("GET, OPTIONS");
       const qCheck = validateTarget(u.searchParams.get("q"));
       if (!qCheck.ok) return json(400, { error: qCheck.error, attribution: ATTRIBUTION });
-      const d = await withRateLimitFallback(
-        () => sentinel.analyze(qCheck.value, "free"),
-        o.demoSentinel ? () => o.demoSentinel!.analyze(qCheck.value, "free") : undefined,
-      );
-      return json(200, { ...freeView(d), ...(d.fallbackNotice ? { fallbackNotice: d.fallbackNotice } : {}) });
+      const d = await sentinel.analyze(qCheck.value, "free");
+      return json(200, freeView(d));
     }
     if (u.pathname === "/compare") {
       if (req.method !== "GET") return methodNotAllowed("GET, OPTIONS");
@@ -737,15 +744,12 @@ export async function handleWeb(req: Request, o: ServerOpts): Promise<Response> 
         const check = validateTarget(t);
         if (!check.ok) return json(400, { error: check.error, attribution: ATTRIBUTION });
       }
-      return json(200, await withRateLimitFallback(
-        () => sentinel.compare(targets),
-        o.demoSentinel ? () => o.demoSentinel!.compare(targets) : undefined,
-      ));
+      return json(200, await sentinel.compare(targets));
     }
     if (u.pathname === "/scan") {
       if (req.method !== "GET") return methodNotAllowed("GET, OPTIONS");
       const lim = clampLimit(u.searchParams.get("limit"), 10, 50);
-      return json(200, await withRateLimitFallback(
+      return json(200, await withScanFallback(
         () => sentinel.scan(lim),
         o.demoSentinel ? () => o.demoSentinel!.scan(lim) : undefined,
       ));
@@ -760,14 +764,17 @@ export async function handleWeb(req: Request, o: ServerOpts): Promise<Response> 
       }
       const qCheck = validateTarget(u.searchParams.get("q"));
       if (!qCheck.ok) return json(400, { error: qCheck.error, attribution: ATTRIBUTION });
-      if (!(await verifyPayment(hdr, cfg))) {
+      const verified = await verifyPaymentDetailed(hdr, cfg);
+      if (!verified.ok) {
         if (!cfg.payTo) return json(503, { error: "premium paywall not configured (X402_PAY_TO)", attribution: ATTRIBUTION });
         return paymentRequiredResponse(cfg, CORS);
       }
-      return json(200, await withRateLimitFallback(
-        () => sentinel.analyze(qCheck.value, "premium"),
-        o.demoSentinel ? () => o.demoSentinel!.analyze(qCheck.value, "premium") : undefined,
-      ));
+      const dossier = await sentinel.analyze(qCheck.value, "premium");
+      const settled = await settlePayment(hdr, cfg);
+      if (!settled.ok) {
+        return settlementFailedResponse(cfg, settled.error, CORS);
+      }
+      return json(200, dossier, { "PAYMENT-RESPONSE": settled.headerValue });
     }
     if (u.pathname === "/mcp") {
       if (req.method !== "POST") {
@@ -824,10 +831,7 @@ export async function handleWeb(req: Request, o: ServerOpts): Promise<Response> 
             if (!check.ok) return rpcErr(-32602, check.error);
           }
           try {
-            const out = await withRateLimitFallback(
-              () => sentinel.compare(targets),
-              o.demoSentinel ? () => o.demoSentinel!.compare(targets) : undefined,
-            );
+            const out = await sentinel.compare(targets);
             return reply({ content: [{ type: "text", text: JSON.stringify(out) }] });
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
@@ -837,7 +841,7 @@ export async function handleWeb(req: Request, o: ServerOpts): Promise<Response> 
         if (toolName === "scan_longtail") {
           const lim = clampLimit(a.limit, 10, 50);
           try {
-            const out = await withRateLimitFallback(
+            const out = await withScanFallback(
               () => sentinel.scan(lim),
               o.demoSentinel ? () => o.demoSentinel!.scan(lim) : undefined,
             );
@@ -851,10 +855,7 @@ export async function handleWeb(req: Request, o: ServerOpts): Promise<Response> 
           const check = validateTarget(typeof a.target === "string" ? a.target : a.target == null ? "" : String(a.target));
           if (!check.ok) return rpcErr(-32602, check.error === "q required" ? "target is required" : check.error);
           try {
-            const out = freeView(await withRateLimitFallback(
-              () => sentinel.analyze(check.value, "free"),
-              o.demoSentinel ? () => o.demoSentinel!.analyze(check.value, "free") : undefined,
-            ));
+            const out = freeView(await sentinel.analyze(check.value, "free"));
             return reply({ content: [{ type: "text", text: JSON.stringify(out) }] });
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
@@ -869,6 +870,9 @@ export async function handleWeb(req: Request, o: ServerOpts): Promise<Response> 
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     if (msg.startsWith("No Solana pool found")) return json(404, { error: msg, attribution: ATTRIBUTION });
+    if (/HTTP (401|403|429|5\d\d)|network error/i.test(msg)) {
+      return json(503, { error: `All live market data upstreams unavailable (${msg})`, attribution: ATTRIBUTION, dataSource: "unavailable" });
+    }
     return json(500, { error: msg, attribution: ATTRIBUTION });
   }
 }
