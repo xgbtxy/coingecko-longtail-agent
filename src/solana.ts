@@ -1,5 +1,6 @@
 import type { MintInfo } from "./types.js";
 import type { FetchFn } from "./coingecko.js";
+import { decodeSolanaPubkey } from "./solana-tx.js";
 
 const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 export const DEFAULT_SOLANA_RPC_ENDPOINTS = [
@@ -83,5 +84,16 @@ export class SolanaRpc {
       }
     } catch { /* holder concentration is best-effort */ }
     return out;
+  }
+
+  async getLatestBlockhash(): Promise<{ blockhash: string; lastValidBlockHeight: number }> {
+    const res = await this.call("getLatestBlockhash", [{ commitment: "confirmed" }]);
+    const blockhash = typeof res?.value?.blockhash === "string" ? res.value.blockhash.trim() : "";
+    decodeSolanaPubkey(blockhash);
+    const lastValidBlockHeight = Number(res?.value?.lastValidBlockHeight ?? 0);
+    return {
+      blockhash,
+      lastValidBlockHeight: Number.isFinite(lastValidBlockHeight) ? lastValidBlockHeight : 0,
+    };
   }
 }

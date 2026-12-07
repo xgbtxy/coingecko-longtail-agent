@@ -7,6 +7,14 @@ export const SLIPPAGE_FLAG_PCT = 15;
 
 export interface JupiterOpts { baseUrl?: string; fetchFn?: FetchFn; timeoutMs?: number; sizesUsd?: readonly number[] }
 
+export interface SwapQuoteProbe extends ExitProbe {
+  inAmountRaw: string | null;
+  outAmountRaw: string | null;
+  tokenAmountSold: number | null;
+  execPriceUsd: number | null;
+  endpoint: string;
+}
+
 /** Read-only Jupiter quote client: simulates sells of a token into USDC. Never signs or sends transactions. */
 export class JupiterClient {
   private baseUrl: string;
@@ -20,13 +28,28 @@ export class JupiterClient {
     this.sizes = o.sizesUsd ?? SELL_SIZES_USD;
   }
 
-  private async probe(mint: string, decimals: number, priceUsd: number, sellUsd: number): Promise<ExitProbe> {
-    const base: ExitProbe = { sellUsd, route: false, outUsd: null, slippagePct: null, priceImpactPct: null, error: null };
+  /** Quote a single USD notional swap from `mint` into Solana USDC (read-only, never throws). */
+  async quoteSwapToUsdc(mint: string, decimals: number, priceUsd: number, sellUsd: number): Promise<SwapQuoteProbe> {
+    const defaultEndpoint = `/swap/v1/quote?inputMint=${encodeURIComponent(mint)}&outputMint=${SOLANA_USDC_MINT}`;
+    const base: SwapQuoteProbe = {
+      sellUsd,
+      route: false,
+      outUsd: null,
+      slippagePct: null,
+      priceImpactPct: null,
+      error: null,
+      inAmountRaw: null,
+      outAmountRaw: null,
+      tokenAmountSold: null,
+      execPriceUsd: null,
+      endpoint: defaultEndpoint,
+    };
     if (!Number.isFinite(priceUsd) || !(priceUsd > 0) || !Number.isFinite(sellUsd) || !(sellUsd > 0)) {
       return { ...base, error: "no spot price" };
     }
     const dec = Number.isInteger(decimals) && decimals >= 0 && decimals <= 18 ? decimals : 6;
-    const rawAmount = Math.floor((sellUsd / priceUsd) * 10 ** dec);
+    const scale = 10 ** dec;
+    const rawAmount = Math.floor((sellUsd / priceUsd) * scale);
     if (!Number.isFinite(rawAmount) || rawAmount < 0) return { ...base, error: "invalid swap amount" };
     let amount: bigint;
     try {
@@ -34,22 +57,52 @@ export class JupiterClient {
     } catch {
       return { ...base, error: "invalid swap amount" };
     }
-    const url = `${this.baseUrl}?inputMint=${encodeURIComponent(mint)}&outputMint=${SOLANA_USDC_MINT}&amount=${amount}&slippageBps=50`;
+    const inAmountRaw = amount.toString();
+    const tokenAmountSold = Number(amount) / scale;
+    const query = `inputMint=${encodeURIComponent(mint)}&outputMint=${SOLANA_USDC_MINT}&amount=${inAmountRaw}&slippageBps=50`;
+    const url = `${this.baseUrl}?${query}`;
+    const endpoint = `/swap/v1/quote?${query}`;
     const ctl = new AbortController();
     const t = setTimeout(() => ctl.abort(), this.timeoutMs);
     try {
       const res = await this.f(url, { signal: ctl.signal, headers: { accept: "application/json" } });
-      if (!res.ok) return { ...base, error: `HTTP ${res.status}` }; // 400/404 = no route
+      if (!res.ok) return { ...base, inAmountRaw, tokenAmountSold, endpoint, error: `HTTP ${res.status}` }; // 400/404 = no route
       const j = (await res.json()) as { outAmount?: string; priceImpactPct?: string; error?: string };
-      if (!j.outAmount) return { ...base, error: j.error ?? "no route" };
+      if (!j.outAmount) return { ...base, inAmountRaw, tokenAmountSold, endpoint, error: j.error ?? "no route" };
       const outUsd = Number(j.outAmount) / 1e6;
-      if (!Number.isFinite(outUsd) || outUsd < 0) return { ...base, error: "invalid quote amount" };
+      if (!Number.isFinite(outUsd) || outUsd < 0) {
+        return { ...base, inAmountRaw, tokenAmountSold, endpoint, error: "invalid quote amount" };
+      }
       const slippagePct = Math.max(0, (1 - outUsd / sellUsd) * 100);
       const pi = j.priceImpactPct !== undefined ? Number(j.priceImpactPct) * 100 : null;
-      return { ...base, route: true, outUsd, slippagePct, priceImpactPct: pi !== null && Number.isFinite(pi) ? pi : null };
+      const execPriceUsd = tokenAmountSold > 0 ? outUsd / tokenAmountSold : null;
+      return {
+        ...base,
+        route: true,
+        outUsd,
+        slippagePct,
+        priceImpactPct: pi !== null && Number.isFinite(pi) ? pi : null,
+        inAmountRaw,
+        outAmountRaw: String(j.outAmount),
+        tokenAmountSold,
+        execPriceUsd: execPriceUsd !== null && Number.isFinite(execPriceUsd) ? execPriceUsd : null,
+        endpoint,
+      };
     } catch (e) {
-      return { ...base, error: e instanceof Error ? e.message : String(e) };
+      return { ...base, inAmountRaw, tokenAmountSold, endpoint, error: e instanceof Error ? e.message : String(e) };
     } finally { clearTimeout(t); }
+  }
+
+  private async probe(mint: string, decimals: number, priceUsd: number, sellUsd: number): Promise<ExitProbe> {
+    const q = await this.quoteSwapToUsdc(mint, decimals, priceUsd, sellUsd);
+    return {
+      sellUsd: q.sellUsd,
+      route: q.route,
+      outUsd: q.outUsd,
+      slippagePct: q.slippagePct,
+      priceImpactPct: q.priceImpactPct,
+      error: q.error,
+    };
   }
 
   /** Never throws: failures yield a probe with `error` and route=false. */

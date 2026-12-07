@@ -208,6 +208,36 @@ export interface CompareEntry {
   decisionDigest: string | null;
 }
 
+export type ScanMode = "all" | "new" | "trending" | "megafilter";
+
+export type PriceCheckVerdict = "SAFE" | "WARN" | "BLOCK";
+
+export interface PriceCheckReport {
+  attribution: typeof ATTRIBUTION;
+  dataSource: DataSource;
+  fallbackNotice?: string;
+  generatedAt: string;
+  mint: string;
+  name: string | null;
+  poolAddress: string | null;
+  amountUsd: number;
+  coingeckoSpotUsd: number | null;
+  jupiterExecUsd: number | null;
+  expectedOutUsd: number | null;
+  quotedOutUsd: number | null;
+  gapBps: number | null;
+  signedGapBps: number | null;
+  priceImpactPct: number | null;
+  verdict: PriceCheckVerdict;
+  riskScore: number | null;
+  level: RiskReport["level"] | null;
+  isHoneypot: TokenIntel["isHoneypot"] | null;
+  reasons: string[];
+  citations: Citation[];
+  attestation: Attestation;
+  markdown: string;
+}
+
 export interface CompareResult {
   attribution: typeof ATTRIBUTION;
   dataSource?: DataSource;

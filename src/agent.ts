@@ -10,7 +10,10 @@ import {
   type MoveRegime,
   type OhlcvCandle,
   type Pool,
+  type PriceCheckReport,
+  type PriceCheckVerdict,
   type RiskReport,
+  type ScanMode,
   type TokenIntel,
   type TradeForensics,
   type WhyItMoved,
@@ -295,6 +298,45 @@ export function renderWhyMovedMarkdown(r: Omit<WhyMovedReport, "markdown">): str
   return L.join("\n");
 }
 
+export function clampPriceCheckAmount(raw?: number | null): number {
+  if (raw === null || raw === undefined || !Number.isFinite(raw)) return 1000;
+  return Math.min(100_000, Math.max(50, round2(raw)));
+}
+
+export function renderPriceCheckMarkdown(r: Omit<PriceCheckReport, "markdown">): string {
+  const L: string[] = [];
+  L.push(`# Pre-Trade Swap Price-Check Gate: ${r.name ?? r.mint} [${r.verdict}]`);
+  L.push(`> **${ATTRIBUTION}** - generated ${r.generatedAt} (source: \`${r.dataSource}\`)`);
+  if (r.fallbackNotice) L.push(`> _Source notice: ${r.fallbackNotice}_`);
+  L.push("");
+  L.push(`- **Mint:** \`${r.mint}\`${r.poolAddress ? ` | **Primary Pool:** \`${r.poolAddress}\`` : ""}`);
+  L.push(`- **Trade Size Checked:** $${r.amountUsd.toLocaleString("en-US")} -> Solana USDC`);
+  L.push(`- **Verdict:** **${r.verdict}** | **Structural Risk:** ${r.level ?? "UNKNOWN"} (${r.riskScore ?? "n/a"}/100) | **Honeypot:** \`${r.isHoneypot ?? "unknown"}\``);
+  L.push(`- **CoinGecko Spot USD:** ${r.coingeckoSpotUsd !== null ? "$" + r.coingeckoSpotUsd.toPrecision(6) : "n/a"} | **Jupiter Exec USD:** ${r.jupiterExecUsd !== null ? "$" + r.jupiterExecUsd.toPrecision(6) : "n/a"}`);
+  L.push(`- **Execution Gap:** ${r.gapBps !== null ? `${r.gapBps} bps (${(r.gapBps / 100).toFixed(2)}%)` : "no route"} | **Quoted Out:** ${usd(r.quotedOutUsd)} | **Price Impact:** ${r.priceImpactPct !== null ? r.priceImpactPct.toFixed(2) + "%" : "n/a"}`);
+  L.push("");
+  L.push("## Gate Decision Reasons");
+  for (const reason of r.reasons) L.push(`- ${reason}`);
+  L.push("");
+  if (r.citations.length > 0) {
+    L.push(`## Grounded Citations (${r.citations.length})`);
+    for (const c of r.citations) L.push(`- \`[${c.id}]\` **${c.metric}** = \`${c.value}\` (\`${c.endpoint}\` :: \`${c.fieldPath}\`)`);
+    L.push("");
+  }
+  L.push("## Verifiable Attestation (Unsigned Solana Memo v2)");
+  L.push(`- Decision digest (sha256): \`${r.attestation.decisionDigest}\``);
+  L.push(`- Program: \`${r.attestation.instruction.programId}\` | memo: \`${r.attestation.instruction.dataUtf8}\``);
+  L.push("", "---", `_${ATTRIBUTION}. Read-only pre-trade gate; zero private keys._`);
+  return L.join("\n");
+}
+
+export interface ScanOptions {
+  mode?: ScanMode;
+  minReserveUsd?: number;
+  minVolume24hUsd?: number;
+  sort?: string;
+}
+
 export interface AgentDeps { cg: CoinGeckoClient; rpc: SolanaRpc; jupiter?: JupiterClient; now?: () => Date }
 
 interface SeenMintEntry {
@@ -537,19 +579,254 @@ export class Sentinel {
     return { ...base, markdown: renderWhyMovedMarkdown(base) };
   }
 
-  /** Discover new + trending long-tail pools and rank by risk-adjusted opportunity. */
-  async scan(limit = 10, minLiquidityUsd = 1_000) {
-    const safeLimit = Number.isFinite(limit) ? Math.min(50, Math.max(1, Math.trunc(limit))) : 10;
-    const [freshRes, trendingRes] = await Promise.allSettled([
-      this.deps.cg.newPoolsMeta(),
-      this.deps.cg.trendingPoolsMeta(),
+  /** Fetch a recent Solana Mainnet (or offline fixture) blockhash for unsigned Actions/Blinks v2 transactions. */
+  async getLatestBlockhash(): Promise<{ blockhash: string; lastValidBlockHeight: number }> {
+    return this.deps.rpc.getLatestBlockhash();
+  }
+
+  /** Pre-trade swap price-check gate comparing CoinGecko Onchain spot USD vs live Jupiter USDC execution quote. */
+  async checkSwapPrice(target: string, rawAmountUsd?: number): Promise<PriceCheckReport> {
+    const amountUsd = clampPriceCheckAmount(rawAmountUsd);
+    const { mint, pools, dataSource, fallbackNotice } = await this.resolve(target);
+    const pool = [...pools].sort((a, b) => b.liquidityUsd - a.liquidityUsd)[0] ?? null;
+
+    const [mintInfo, intelRes, tradesRes] = await Promise.all([
+      this.deps.rpc.getMintInfo(mint).catch(() => null),
+      pool ? this.deps.cg.tokenInfoMeta(mint).catch(() => ({ data: null })) : Promise.resolve({ data: null }),
+      pool && pool.address ? this.deps.cg.poolTradesMeta(pool.address).catch(() => ({ data: null })) : Promise.resolve({ data: null }),
     ]);
-    if (freshRes.status === "rejected" && trendingRes.status === "rejected") {
-      throw freshRes.reason;
+
+    const tokenIntel = intelRes.data ?? null;
+    const tradeForensics = tradesRes.data ?? null;
+    const generatedAt = (this.deps.now?.() ?? new Date()).toISOString();
+    const risk = pool
+      ? scoreRisk(pool, mintInfo, Date.parse(generatedAt), { tokenIntel, tradeForensics })
+      : null;
+
+    const coingeckoSpotUsd = pool && Number.isFinite(pool.priceUsd) && pool.priceUsd > 0 ? pool.priceUsd : null;
+    const decimals = mintInfo?.decimals ?? KNOWN_SOLANA_DECIMALS[mint] ?? null;
+
+    const quote =
+      coingeckoSpotUsd !== null && decimals !== null && this.deps.jupiter
+        ? await this.deps.jupiter.quoteSwapToUsdc(mint, decimals, coingeckoSpotUsd, amountUsd)
+        : {
+            sellUsd: amountUsd,
+            route: false,
+            outUsd: null,
+            slippagePct: null,
+            priceImpactPct: null,
+            error: !this.deps.jupiter
+              ? "Jupiter quote client unavailable"
+              : decimals === null
+                ? "SPL mint decimals unavailable"
+                : "no spot price",
+            inAmountRaw: null,
+            outAmountRaw: null,
+            tokenAmountSold: null,
+            execPriceUsd: null,
+            endpoint: `/swap/v1/quote?inputMint=${encodeURIComponent(mint)}&outputMint=EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v`,
+          };
+
+    const jupiterExecUsd = quote.route && quote.execPriceUsd !== null ? Number(quote.execPriceUsd.toPrecision(8)) : null;
+    const quotedOutUsd = quote.route && quote.outUsd !== null ? round2(quote.outUsd) : null;
+    const expectedOutUsd =
+      coingeckoSpotUsd !== null && quote.tokenAmountSold !== null
+        ? round2(quote.tokenAmountSold * coingeckoSpotUsd)
+        : round2(amountUsd);
+
+    const signedGapBps =
+      coingeckoSpotUsd !== null && coingeckoSpotUsd > 0 && jupiterExecUsd !== null
+        ? Math.round(((coingeckoSpotUsd - jupiterExecUsd) / coingeckoSpotUsd) * 10_000)
+        : null;
+    const gapBps = signedGapBps !== null ? Math.abs(signedGapBps) : null;
+    const priceImpactPct = quote.route && quote.priceImpactPct !== null ? round2(quote.priceImpactPct) : null;
+
+    const reasons: string[] = [];
+    let forceBlock = false;
+    let forceWarn = false;
+
+    if (!pool || coingeckoSpotUsd === null) {
+      forceBlock = true;
+      reasons.push("BLOCK: No active Solana pool or valid CoinGecko Onchain USD spot price.");
+    } else if (!quote.route || jupiterExecUsd === null || gapBps === null) {
+      forceBlock = true;
+      reasons.push(`BLOCK: No executable Jupiter USDC route for $${amountUsd.toLocaleString("en-US")} (${quote.error ?? "no route"}).`);
     }
+
+    if (tokenIntel?.isHoneypot === "yes") {
+      forceBlock = true;
+      reasons.push("BLOCK: CoinGecko Onchain security intel flags token as honeypot (is_honeypot=yes).");
+    }
+    if (mintInfo && !mintInfo.exists) {
+      forceBlock = true;
+      reasons.push("BLOCK: Address is not a valid SPL token mint on Solana Mainnet.");
+    }
+    if (risk?.level === "CRITICAL") {
+      forceBlock = true;
+      reasons.push(`BLOCK: Structural risk level is CRITICAL (${risk.score}/100: ${risk.flags.slice(0, 4).map((f) => f.code).join(", ")}).`);
+    }
+
+    if (gapBps !== null) {
+      if (gapBps > 500) {
+        forceBlock = true;
+        reasons.push(`BLOCK: CoinGecko spot vs Jupiter execution gap is ${gapBps} bps (> 500 bps / 5.00% safety ceiling) on $${amountUsd.toLocaleString("en-US")} trade.`);
+      } else if (gapBps > 150) {
+        forceWarn = true;
+        reasons.push(`WARN: CoinGecko spot vs Jupiter execution gap is ${gapBps} bps (150–500 bps caution band) on $${amountUsd.toLocaleString("en-US")} trade.`);
+      } else {
+        reasons.push(`OK: CoinGecko spot vs Jupiter execution gap is ${gapBps} bps (<= 150 bps safe threshold) on $${amountUsd.toLocaleString("en-US")} trade.`);
+      }
+    }
+
+    if (priceImpactPct !== null && priceImpactPct > 5) {
+      forceBlock = true;
+      reasons.push(`BLOCK: Jupiter reported price impact ${priceImpactPct.toFixed(2)}% exceeds 5.00% safety ceiling.`);
+    } else if (priceImpactPct !== null && priceImpactPct > 1.5 && (gapBps === null || gapBps <= 150)) {
+      forceWarn = true;
+      reasons.push(`WARN: Jupiter reported price impact ${priceImpactPct.toFixed(2)}% exceeds 1.50% caution threshold.`);
+    }
+
+    const elevatedFlags = (risk?.flags ?? []).filter((f) => f.severity === "high" || f.severity === "medium");
+    if (risk && risk.level !== "CRITICAL" && (risk.level === "HIGH" || risk.level === "MEDIUM" || elevatedFlags.length > 0)) {
+      forceWarn = true;
+      reasons.push(`WARN: Structural risk is ${risk.level} (${risk.score}/100) with flags: ${elevatedFlags.map((f) => f.code).join(", ")}.`);
+    }
+
+    const verdict: PriceCheckVerdict = forceBlock ? "BLOCK" : forceWarn ? "WARN" : "SAFE";
+    if (verdict === "SAFE") {
+      reasons.push("SAFE: LOW structural risk, non-honeypot CoinGecko intel, and tight Jupiter USDC price execution.");
+    }
+
+    const citations: Citation[] = [
+      ...buildCitations({
+        dataSource,
+        fetchedAt: generatedAt,
+        mint,
+        pool,
+        mintInfo,
+        tokenIntel,
+        whyItMoved: null,
+        tradeForensics,
+        exitLiquidity: null,
+      }),
+      {
+        id: "JUP-QUOTE-OUT",
+        source: "Jupiter Quote API v1 (Read-Only)",
+        endpoint: quote.endpoint,
+        fieldPath: "outAmount",
+        metric: "quotedOutUsd",
+        value: quotedOutUsd ?? (quote.error ?? "no_route"),
+        fetchedAt: generatedAt,
+      },
+      {
+        id: "JUP-QUOTE-EXEC",
+        source: "Jupiter Quote API v1 (Read-Only)",
+        endpoint: quote.endpoint,
+        fieldPath: "outAmount / inAmount",
+        metric: "jupiterExecUsd",
+        value: jupiterExecUsd,
+        fetchedAt: generatedAt,
+      },
+      {
+        id: "JUP-QUOTE-GAP",
+        source: "Sentinel Spot-vs-Quote Gate",
+        endpoint: quote.endpoint,
+        fieldPath: "abs(coingeckoSpotUsd - jupiterExecUsd) / coingeckoSpotUsd * 10000",
+        metric: "gapBps",
+        value: gapBps,
+        fetchedAt: generatedAt,
+      },
+      {
+        id: "JUP-QUOTE-IMPACT",
+        source: "Jupiter Quote API v1 (Read-Only)",
+        endpoint: quote.endpoint,
+        fieldPath: "priceImpactPct",
+        metric: "priceImpactPct",
+        value: priceImpactPct,
+        fetchedAt: generatedAt,
+      },
+    ];
+
+    const attestation = buildAttestation({
+      mint,
+      generatedAt,
+      level: verdict,
+      score: risk?.score ?? null,
+      flags: [`PRICE_CHECK_${verdict}`, ...(risk?.flags ?? []).map((f) => f.code)].sort(),
+      exitStatus: quote.route ? "quoted" : "no_route",
+      worstSlippagePct: gapBps !== null ? round2(gapBps / 100) : null,
+    });
+
+    const base: Omit<PriceCheckReport, "markdown"> = {
+      attribution: ATTRIBUTION,
+      dataSource,
+      ...(fallbackNotice ? { fallbackNotice } : {}),
+      generatedAt,
+      mint,
+      name: pool?.name ?? tokenIntel?.name ?? null,
+      poolAddress: pool?.address ?? null,
+      amountUsd,
+      coingeckoSpotUsd,
+      jupiterExecUsd,
+      expectedOutUsd,
+      quotedOutUsd,
+      gapBps,
+      signedGapBps,
+      priceImpactPct,
+      verdict,
+      riskScore: risk?.score ?? null,
+      level: risk?.level ?? null,
+      isHoneypot: tokenIntel?.isHoneypot ?? null,
+      reasons,
+      citations,
+      attestation,
+    };
+    return { ...base, markdown: renderPriceCheckMarkdown(base) };
+  }
+
+  /** Discover Solana long-tail pools (new, trending, or Analyst Pro megafilter) and rank by risk-adjusted opportunity. */
+  async scan(limit = 10, minLiquidityUsd = 1_000, opts: ScanOptions = {}) {
+    const safeLimit = Number.isFinite(limit) ? Math.min(50, Math.max(1, Math.trunc(limit))) : 10;
+    const mode: ScanMode = opts.mode ?? "all";
+    const effMinReserve =
+      opts.minReserveUsd !== undefined && Number.isFinite(opts.minReserveUsd)
+        ? Math.max(0, opts.minReserveUsd)
+        : minLiquidityUsd;
+    const effMinVol =
+      opts.minVolume24hUsd !== undefined && Number.isFinite(opts.minVolume24hUsd)
+        ? Math.max(0, opts.minVolume24hUsd)
+        : 0;
+    const sort = opts.sort && opts.sort.trim() ? opts.sort.trim() : undefined;
+
     const okResults: PoolsResult[] = [];
-    if (freshRes.status === "fulfilled") okResults.push(this.remember(freshRes.value));
-    if (trendingRes.status === "fulfilled") okResults.push(this.remember(trendingRes.value));
+    let scanEndpoint = "/networks/solana/new_pools+/trending_pools";
+
+    if (mode === "megafilter") {
+      const mega = await this.deps.cg.megafilterSolanaPools({
+        minReserveUsd: effMinReserve > 0 ? effMinReserve : undefined,
+        minVolume24hUsd: effMinVol > 0 ? effMinVol : undefined,
+        sort,
+        limit: safeLimit,
+      });
+      scanEndpoint = mega.endpoint;
+      okResults.push(this.remember(mega));
+    } else if (mode === "new") {
+      scanEndpoint = "/networks/solana/new_pools";
+      okResults.push(this.remember(await this.deps.cg.newPoolsMeta()));
+    } else if (mode === "trending") {
+      scanEndpoint = "/networks/solana/trending_pools";
+      okResults.push(this.remember(await this.deps.cg.trendingPoolsMeta()));
+    } else {
+      const [freshRes, trendingRes] = await Promise.allSettled([
+        this.deps.cg.newPoolsMeta(),
+        this.deps.cg.trendingPoolsMeta(),
+      ]);
+      if (freshRes.status === "rejected" && trendingRes.status === "rejected") {
+        throw freshRes.reason;
+      }
+      if (freshRes.status === "fulfilled") okResults.push(this.remember(freshRes.value));
+      if (trendingRes.status === "fulfilled") okResults.push(this.remember(trendingRes.value));
+    }
 
     const fallbackHit = okResults.find((r) => Boolean(r.fallbackNotice));
     const dataSource: DataSource = fallbackHit?.dataSource ?? okResults[0]?.dataSource ?? "coingecko-onchain";
@@ -560,16 +837,41 @@ export class Sentinel {
       for (const p of r.pools) if (!uniq.has(p.address)) uniq.set(p.address, p);
     }
     const now = (this.deps.now?.() ?? new Date()).getTime();
-    const rows = [...uniq.values()].filter((p) => p.liquidityUsd >= minLiquidityUsd).map((pool) => {
-      const risk = scoreRisk(pool, null, now);
-      const opportunity = Math.max(0, Math.round(Math.min(100, Math.log10(1 + Math.max(0, pool.volume24hUsd)) * 12 + Math.max(0, pool.priceChange24hPct) / 10) - risk.score * 0.6));
-      return { name: pool.name, mint: pool.mint, liquidityUsd: pool.liquidityUsd, volume24hUsd: pool.volume24hUsd, riskScore: risk.score, level: risk.level, anomalyScore: risk.anomalyScore, opportunity };
-    }).sort((a, b) => b.opportunity - a.opportunity).slice(0, safeLimit);
+    const generatedAt = new Date(now).toISOString();
+    const rows = [...uniq.values()]
+      .filter((p) => p.liquidityUsd >= effMinReserve && p.volume24hUsd >= effMinVol)
+      .map((pool) => {
+        const risk = scoreRisk(pool, null, now);
+        const opportunity = Math.max(0, Math.round(Math.min(100, Math.log10(1 + Math.max(0, pool.volume24hUsd)) * 12 + Math.max(0, pool.priceChange24hPct) / 10) - risk.score * 0.6));
+        return { name: pool.name, mint: pool.mint, liquidityUsd: pool.liquidityUsd, volume24hUsd: pool.volume24hUsd, riskScore: risk.score, level: risk.level, anomalyScore: risk.anomalyScore, opportunity };
+      })
+      .sort((a, b) => b.opportunity - a.opportunity)
+      .slice(0, safeLimit);
+
+    const citations: Citation[] = [
+      {
+        id: "CG-SCAN-FEED",
+        source: dataSource === "coingecko-pro" ? "CoinGecko Analyst Pro Onchain API" : "CoinGecko Onchain Discovery",
+        endpoint: scanEndpoint,
+        fieldPath: "data[*].attributes.(reserve_in_usd,volume_usd.h24)",
+        metric: "matchedPoolsCount",
+        value: rows.length,
+        fetchedAt: generatedAt,
+      },
+    ];
+
     return {
       attribution: ATTRIBUTION,
       dataSource,
+      mode,
+      filters: {
+        minReserveUsd: effMinReserve,
+        minVolume24hUsd: effMinVol,
+        ...(sort ? { sort } : {}),
+      },
       ...(fallbackNotice ? { fallbackNotice } : {}),
-      generatedAt: new Date(now).toISOString(),
+      citations,
+      generatedAt,
       count: rows.length,
       results: rows,
     };

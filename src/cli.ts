@@ -33,20 +33,25 @@ async function main() {
   } else if (cmd === "why-moved" && target) {
     const w = await s.explainMove(target);
     console.log(json ? JSON.stringify(w, null, 2) : w.markdown);
+  } else if (cmd === "price-check" && target) {
+    const amt = rest[2] !== undefined ? Number(rest[2]) : undefined;
+    const p = await s.checkSwapPrice(target, amt);
+    console.log(json ? JSON.stringify(p, null, 2) : p.markdown);
   } else if (cmd === "compare" && target) {
     const c = await s.compare(target.split(","));
     console.log(json ? JSON.stringify(c, null, 2) : c.markdown);
   } else if (cmd === "scan") {
-    const r = await s.scan(Number(target ?? 10));
+    const mode = args.includes("--megafilter") ? "megafilter" : "all";
+    const r = await s.scan(Number(target ?? 10), 1_000, { mode });
     if (json) console.log(JSON.stringify(r, null, 2));
-    else { console.log(`Solana long-tail scan - ${r.attribution}`); for (const x of r.results) console.log(`${x.name.padEnd(14)} risk ${String(x.riskScore).padStart(3)} ${x.level.padEnd(8)} opp ${String(x.opportunity).padStart(3)}  ${x.mint}`); }
+    else { console.log(`Solana long-tail scan (${r.mode}) - ${r.attribution}`); for (const x of r.results) console.log(`${x.name.padEnd(14)} risk ${String(x.riskScore).padStart(3)} ${x.level.padEnd(8)} opp ${String(x.opportunity).padStart(3)}  ${x.mint}`); }
   } else if (cmd === "serve") {
     const e = process.env;
     const app = createApp({ sentinel: s, x402: { payTo: e.X402_PAY_TO ?? "", priceUsdc: Number(e.X402_PRICE_USDC ?? 0.02), facilitatorUrl: e.X402_FACILITATOR_URL || undefined, devMode: e.X402_DEV_MODE === "1" } });
     const port = Number(e.PORT ?? 8787);
     app.listen(port, () => console.log(`listening on :${port} (${offline ? "offline fixtures" : "live"}) - Data by CoinGecko API`));
   } else {
-    console.log(`usage: cli <analyze <mint|query> [--premium] | why-moved <mint|query> | compare <m1,m2,...> | scan [n] | serve> [--offline] [--json]\noffline fixture mints:\n  ${Object.entries(FIXTURE_MINTS).map(([k, v]) => `${k}: ${v}`).join("\n  ")}`);
+    console.log(`usage: cli <analyze <mint|query> [--premium] | why-moved <mint|query> | price-check <mint|query> [amountUsd] | compare <m1,m2,...> | scan [n] [--megafilter] | serve> [--offline] [--json]\noffline fixture mints:\n  ${Object.entries(FIXTURE_MINTS).map(([k, v]) => `${k}: ${v}`).join("\n  ")}`);
     process.exitCode = 1;
   }
 }

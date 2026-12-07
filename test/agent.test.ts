@@ -4,7 +4,20 @@ import { CoinGeckoClient, normalizeHoneypot, parseOhlcvCandles, parsePool, parse
 import { SolanaRpc, isSolanaAddress } from "../src/solana.js";
 import { Sentinel, synthesizeWhyItMoved } from "../src/agent.js";
 import { scoreRisk } from "../src/risk.js";
-import { fixtureFetch, FIXTURE_MINTS } from "../src/fixtures.js";
+import { fixtureFetch, FIXTURE_BLOCKHASH, FIXTURE_MINTS } from "../src/fixtures.js";
+import {
+  base64ToUint8,
+  buildUnsignedMemoTransaction,
+  bytesEqual,
+  decodeBase58,
+  decodeCompactU16,
+  decodeSolanaPubkey,
+  deserializeSolanaLegacyTx,
+  encodeBase58,
+  encodeCompactU16,
+  isValidSolanaPubkey,
+  uint8ToBase64,
+} from "../src/solana-tx.js";
 import { createApp } from "../src/server.js";
 import { handleWeb } from "../src/app.js";
 import { paymentRequirements, settlePayment, SOLANA_MAINNET, verifyAndSettlePayment, verifyPayment } from "../src/x402.js";
@@ -190,11 +203,11 @@ describe("http server", () => {
     await withServer({ payTo: "", priceUsdc: 0.02 }, async (b) => {
       const post = (body: unknown) => fetch(`${b}/mcp`, { method: "POST", body: JSON.stringify(body) }).then((r) => r.json());
       const init = await post({ jsonrpc: "2.0", id: 0, method: "initialize" });
-      expect(init.result.serverInfo.version).toBe("0.4.0");
+      expect(init.result.serverInfo.version).toBe("0.5.0");
       expect(init.result.capabilities).toEqual({ tools: { listChanged: false } });
       const tools = (await post({ jsonrpc: "2.0", id: 1, method: "tools/list" })).result.tools;
-      expect(tools).toHaveLength(4);
-      expect(tools.map((t: { name: string }) => t.name)).toEqual(["analyze_token", "explain_price_move", "scan_longtail", "compare_longtail_tokens"]);
+      expect(tools).toHaveLength(5);
+      expect(tools.map((t: { name: string }) => t.name)).toEqual(["analyze_token", "explain_price_move", "scan_longtail", "compare_longtail_tokens", "check_swap_quote"]);
       for (const tool of tools) {
         expect(typeof tool.title).toBe("string");
         expect(tool.title.length).toBeGreaterThan(3);
@@ -466,10 +479,13 @@ describe("v0.3.2 compare matrix, /compare route, /llms.txt, and x402scan openapi
     expect(r.status).toBe(200);
     expect(r.headers.get("content-type")).toContain("text/plain");
     const txt = await r.text();
-    expect(txt).toContain("v0.4.0");
+    expect(txt).toContain("v0.5.0");
     expect(txt).toContain("Data by CoinGecko API");
     expect(txt).toContain("/why-moved?q=");
     expect(txt).toContain("explain_price_move");
+    expect(txt).toContain("/price-check?q=");
+    expect(txt).toContain("check_swap_quote");
+    expect(txt).toContain("/actions.json");
     expect(txt).toContain("/compare?q=");
     expect(txt).toContain("compare_longtail_tokens");
     expect(txt).toContain(SOLANA_MAINNET);
@@ -479,8 +495,10 @@ describe("v0.3.2 compare matrix, /compare route, /llms.txt, and x402scan openapi
   it("GET /openapi.json & /.well-known/x402 reflect v0.3.2 and x402scan compliance", async () => {
     const opts = { sentinel: mk(), x402: { payTo: "BZzBzvG71psSKW9GHovEQvdhoF6hRNVJe6yWEyjYP1k3", priceUsdc: 0.02 } };
     const oa: any = await (await handleWeb(new Request("https://w.test/openapi.json"), opts)).json();
-    expect(oa.info.version).toBe("0.4.0");
+    expect(oa.info.version).toBe("0.5.0");
     expect(oa.paths["/why-moved"].get.security).toEqual([]);
+    expect(oa.paths["/price-check"].get.security).toEqual([]);
+    expect(oa.paths["/actions.json"].get.security).toEqual([]);
     expect(oa.paths["/compare"].get.security).toEqual([]);
     expect(oa.paths["/compare"].get.responses["200"].content["application/json"].schema.required).toEqual(
       expect.arrayContaining(["attribution", "count", "matrix", "recommendedPick", "highestRiskWarning"]),
@@ -488,8 +506,10 @@ describe("v0.3.2 compare matrix, /compare route, /llms.txt, and x402scan openapi
     expect(oa.paths["/premium/analyze"].get["x-payment-info"].price.amount).toBe("0.020000");
 
     const wk: any = await (await handleWeb(new Request("https://w.test/.well-known/x402"), opts)).json();
-    expect(wk.version).toBe("0.4.0");
+    expect(wk.version).toBe("0.5.0");
     expect(wk.endpoints.freeWhyMoved).toContain("/why-moved");
+    expect(wk.endpoints.freePriceCheck).toContain("/price-check");
+    expect(wk.endpoints.solanaActionsManifest).toBe("/actions.json");
     expect(wk.resources).toEqual(["https://w.test/premium/analyze"]);
     expect(wk.endpoints.freeCompare).toContain("/compare");
     expect(wk.endpoints.llmsTxt).toBe("/llms.txt");
@@ -548,7 +568,7 @@ describe("v0.3.2 Glama A-grade MCP protocol, x402 resources, backlink & boundary
     const init2503 = await (await mcpPost(JSON.stringify({ jsonrpc: "2.0", id: 13, method: "initialize", params: { protocolVersion: "2025-03-26" } }), o)).json();
     expect(init2503.result.protocolVersion).toBe("2025-03-26");
     expect(init2503.result.capabilities).toEqual({ tools: { listChanged: false } });
-    expect(init2503.result.serverInfo.version).toBe("0.4.0");
+    expect(init2503.result.serverInfo.version).toBe("0.5.0");
 
     const init2511 = await (await mcpPost(JSON.stringify({ jsonrpc: "2.0", id: 14, method: "initialize", params: { protocolVersion: "2025-11-25" } }), o)).json();
     expect(init2511.result.protocolVersion).toBe("2025-11-25");
@@ -580,9 +600,9 @@ describe("v0.3.2 Glama A-grade MCP protocol, x402 resources, backlink & boundary
     expect(getMcp.headers.get("allow")).toContain("POST");
   });
 
-  it("exposes title, Glama-grade schema bounds, and standard read-only annotations on all 4 MCP tools", async () => {
+  it("exposes title, Glama-grade schema bounds, and standard read-only annotations on all 5 MCP tools", async () => {
     const res = await (await mcpPost(JSON.stringify({ jsonrpc: "2.0", id: 20, method: "tools/list" }))).json();
-    expect(res.result.tools).toHaveLength(4);
+    expect(res.result.tools).toHaveLength(5);
     for (const t of res.result.tools) {
       expect(t.title).toBeTruthy();
       expect(t.description).toContain("Data by CoinGecko API");
@@ -1197,7 +1217,8 @@ describe("v0.4.0 CoinGecko Pro TokenIntel, OHLCV Why-It-Moved, Swap Forensics & 
     expect(parsedMcp.citations.length).toBeGreaterThanOrEqual(8);
 
     const serverJson = JSON.parse(fs.readFileSync(path.resolve(__dirname, "../server.json"), "utf8"));
-    expect(serverJson.version).toBe("0.4.0");
+    expect(serverJson.version).toBe("0.5.0");
+    expect(serverJson.description.length).toBeLessThanOrEqual(100);
   });
 
   it("degrades gracefully when /info, /ohlcv/hour, and /trades return 429 or 500 without failing dossier", async () => {
@@ -1219,5 +1240,561 @@ describe("v0.4.0 CoinGecko Pro TokenIntel, OHLCV Why-It-Moved, Swap Forensics & 
     expect(d.whyItMoved?.regime).toBe("INSUFFICIENT_HISTORY");
     expect(d.risk?.level).toBe("LOW");
     expect(d.citations?.length).toBeGreaterThanOrEqual(5);
+  });
+});
+
+describe("v0.5.0 CoinGecko Pro Megafilter, Pre-Trade Swap Price-Check Gate & Solana Actions/Blinks v2", () => {
+  it("megafilterSolanaPools calls /onchain/pools/megafilter on Pro and falls back to trending+new on public/offline or Pro 429", async () => {
+    const seenPro: { url: string; headers: Record<string, string> }[] = [];
+    const proFetch = (async (u: RequestInfo | URL, init?: RequestInit) => {
+      seenPro.push({ url: String(u), headers: (init?.headers ?? {}) as Record<string, string> });
+      return fixtureFetch(u, init);
+    }) as typeof fetch;
+
+    const proCg = new CoinGeckoClient({ apiKey: "CG_PRO_SECRET_TEST", plan: "pro", fetchFn: proFetch, dexFallback: false });
+    const proRes = await proCg.megafilterSolanaPools({
+      minReserveUsd: 50_000,
+      minVolume24hUsd: 1_000_000,
+      sort: "h24_volume_usd_desc",
+      limit: 5,
+    });
+    expect(seenPro).toHaveLength(1);
+    expect(seenPro[0].url).toBe(
+      "https://pro-api.coingecko.com/api/v3/onchain/pools/megafilter?networks=solana&include=base_token,quote_token,dex&sort=h24_volume_usd_desc&reserve_in_usd_min=50000&h24_volume_usd_min=1000000",
+    );
+    expect(seenPro[0].headers["x-cg-pro-api-key"]).toBe("CG_PRO_SECRET_TEST");
+    expect(proRes.dataSource).toBe("coingecko-pro");
+    expect(proRes.endpoint).toContain("/onchain/pools/megafilter?networks=solana");
+    // RUGGY ($3,200 reserve, $41K vol) filtered out; WASHY ($2.8M vol, $60K res) sorted ahead of SOLID ($1.5M vol, $2.4M res)
+    expect(proRes.pools.map((p) => p.mint)).toEqual([FIXTURE_MINTS.wash, FIXTURE_MINTS.solid]);
+
+    // Pro 429 falls back gracefully to trending_pools + new_pools while keeping minReserveUsd filter
+    const pro429Fetch = (async (u: RequestInfo | URL, init?: RequestInit) => {
+      if (String(u).includes("/pools/megafilter")) return new Response("rate limited", { status: 429 });
+      return fixtureFetch(u, init);
+    }) as typeof fetch;
+    const proFbCg = new CoinGeckoClient({ apiKey: "CG_PRO", plan: "pro", fetchFn: pro429Fetch, dexFallback: false });
+    const fbRes = await proFbCg.megafilterSolanaPools({ minReserveUsd: 1_000_000 });
+    expect(fbRes.pools.map((p) => p.mint)).toEqual([FIXTURE_MINTS.solid]);
+    expect(fbRes.fallbackNotice).toContain("429");
+
+    // Non-Pro / offline fixture mode skips Pro-only URL and filters trending_pools + new_pools directly
+    const seenDemo: string[] = [];
+    const demoSpy = (async (u: RequestInfo | URL, init?: RequestInit) => {
+      seenDemo.push(String(u));
+      return fixtureFetch(u, init);
+    }) as typeof fetch;
+    const offlineCg = new CoinGeckoClient({ fetchFn: demoSpy, defaultDataSource: "offline-fixture", dexFallback: false });
+    const offRes = await offlineCg.megafilterSolanaPools({ minReserveUsd: 50_000, limit: 10 });
+    expect(seenDemo.some((u) => u.includes("/pools/megafilter"))).toBe(false);
+    expect(offRes.dataSource).toBe("offline-fixture");
+    expect(offRes.fallbackNotice).toBeUndefined();
+    expect(offRes.pools.map((p) => p.mint)).toEqual([FIXTURE_MINTS.solid, FIXTURE_MINTS.wash]);
+  });
+
+  it("GET /scan?mode=megafilter and MCP scan_longtail(mode=megafilter) filter & validate arguments", async () => {
+    const opts = { sentinel: mkJ(), demoSentinel: mkJ(), x402: { payTo: "", priceUsdc: 0.02 } };
+    const r = await handleWeb(
+      new Request("https://w.test/scan?mode=megafilter&minReserveUsd=50000&minVolume24hUsd=1000000&limit=5&demo=1"),
+      opts,
+    );
+    expect(r.status).toBe(200);
+    const j: any = await r.json();
+    expect(j.attribution).toBe(ATTRIBUTION);
+    expect(j.mode).toBe("megafilter");
+    expect(j.filters).toMatchObject({ minReserveUsd: 50000, minVolume24hUsd: 1000000 });
+    expect(j.count).toBe(2);
+    expect(j.results.map((x: { mint: string }) => x.mint)).toEqual([FIXTURE_MINTS.solid, FIXTURE_MINTS.wash]);
+    expect(j.citations[0].id).toBe("CG-SCAN-FEED");
+
+    expect((await handleWeb(new Request("https://w.test/scan?mode=invalid"), opts)).status).toBe(400);
+    expect((await handleWeb(new Request("https://w.test/scan?minReserveUsd=-10"), opts)).status).toBe(400);
+    expect((await handleWeb(new Request("https://w.test/scan?minVolume24hUsd=abc"), opts)).status).toBe(400);
+
+    // MCP scan_longtail with mode: "megafilter"
+    const mcpRes = await handleWeb(
+      new Request("https://w.test/mcp", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 501,
+          method: "tools/call",
+          params: { name: "scan_longtail", arguments: { mode: "megafilter", minReserveUsd: 1_000_000, limit: 5 } },
+        }),
+      }),
+      opts,
+    );
+    const mcpJson: any = await mcpRes.json();
+    const scanOut = JSON.parse(mcpJson.result.content[0].text);
+    expect(scanOut.mode).toBe("megafilter");
+    expect(scanOut.results).toHaveLength(1);
+    expect(scanOut.results[0].mint).toBe(FIXTURE_MINTS.solid);
+
+    const badMcpMode: any = await (
+      await handleWeb(
+        new Request("https://w.test/mcp", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 502,
+            method: "tools/call",
+            params: { name: "scan_longtail", arguments: { mode: "bogus" } },
+          }),
+        }),
+        opts,
+      )
+    ).json();
+    expect(badMcpMode.error.code).toBe(-32602);
+  });
+
+  it("Pre-Trade Swap Price-Check Gate (GET /price-check + 5th MCP tool check_swap_quote) classifies SAFE, WARN, and BLOCK accurately", async () => {
+    const s = mkJ();
+
+    // 1. SAFE: SOLID at default $1,000 (clamped) and $2,500 -> <= 150 bps & LOW risk
+    const safe1k = await s.checkSwapPrice(FIXTURE_MINTS.solid);
+    expect(safe1k.amountUsd).toBe(1000);
+    expect(safe1k.verdict).toBe("SAFE");
+    expect(safe1k.coingeckoSpotUsd).toBeCloseTo(0.42, 4);
+    expect(safe1k.jupiterExecUsd!).toBeGreaterThan(0.419);
+    expect(safe1k.gapBps!).toBeLessThanOrEqual(150);
+    expect(safe1k.citations.map((c) => c.id)).toEqual(
+      expect.arrayContaining(["CG-POOL-PRICE", "JUP-QUOTE-OUT", "JUP-QUOTE-EXEC", "JUP-QUOTE-GAP", "JUP-QUOTE-IMPACT"]),
+    );
+    expect(safe1k.attestation.instruction.programId).toBe(MEMO_PROGRAM_ID);
+    expect(safe1k.attestation.instruction.dataUtf8).toContain(":SAFE:");
+
+    // 2. WARN: SOLID at $50,000 -> 150..500 bps (~400 bps) with clean token profile
+    const warn50k = await s.checkSwapPrice(FIXTURE_MINTS.solid, 50_000);
+    expect(warn50k.amountUsd).toBe(50_000);
+    expect(warn50k.gapBps!).toBeGreaterThan(150);
+    expect(warn50k.gapBps!).toBeLessThanOrEqual(500);
+    expect(warn50k.verdict).toBe("WARN");
+
+    // 2b. WARN via medium structural risk flags even when execution gap <= 150 bps
+    const medMint = "MedRiskToken1111111111111111111111111111";
+    const medFetch = (async (u: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(u);
+      if (init?.method === "POST") {
+        const req = JSON.parse(String(init.body));
+        if (req.method === "getAccountInfo") {
+          return new Response(JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: { value: { data: { parsed: { type: "mint", info: { decimals: 6, supply: "1000000000000", mintAuthority: null, freezeAuthority: "FreezeKey1111111111111111111111111111111" } } } } },
+          }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { value: [] } }), { status: 200 });
+      }
+      if (url.includes("/pools")) {
+        return new Response(JSON.stringify({
+          data: [{
+            attributes: {
+              address: "MedPool111",
+              name: "MED / SOL",
+              base_token_price_usd: "1.00",
+              fdv_usd: "1000000",
+              reserve_in_usd: "22000", // LIQ_THIN (medium, +18) + FREEZE_AUTH (medium, +10) = 28 MEDIUM
+              volume_usd: { h24: "85000" },
+              transactions: { h24: { buys: 120, sells: 110, buyers: 80, sellers: 75 } },
+              price_change_percentage: { h1: "1.2", h24: "6.5" },
+              pool_created_at: "2025-01-01T00:00:00Z",
+            },
+            relationships: { base_token: { data: { id: `solana_${medMint}` } } },
+          }],
+        }), { status: 200 });
+      }
+      return new Response("not found", { status: 404 });
+    }) as typeof fetch;
+    const medSentinel = new Sentinel({
+      cg: new CoinGeckoClient({ fetchFn: medFetch, dexFallback: false }),
+      rpc: new SolanaRpc(undefined, medFetch),
+      jupiter: new JupiterClient({ fetchFn: jupiterFixtureFetch({ [medMint]: { priceUsd: 1.0, liquidityUsd: 1_000_000 } }) }),
+    });
+    const warnMed = await medSentinel.checkSwapPrice(medMint, 500);
+    expect(warnMed.gapBps!).toBeLessThanOrEqual(150);
+    expect(warnMed.level).toBe("MEDIUM");
+    expect(warnMed.verdict).toBe("WARN");
+
+    // 3. BLOCK: WASHY at $2,500 -> paper liquidity trap (> 500 bps gap + CRITICAL wash flags)
+    const blockWash = await s.checkSwapPrice(FIXTURE_MINTS.wash, 2_500);
+    expect(blockWash.verdict).toBe("BLOCK");
+    expect(blockWash.gapBps!).toBeGreaterThan(500);
+
+    // 4. BLOCK: RUGGY even when clamped to minimum $50 -> honeypot + CRITICAL
+    const blockRug = await s.checkSwapPrice(FIXTURE_MINTS.rug, 5); // clamps 5 -> 50
+    expect(blockRug.amountUsd).toBe(50);
+    expect(blockRug.isHoneypot).toBe("yes");
+    expect(blockRug.verdict).toBe("BLOCK");
+    expect(blockRug.reasons.some((r) => r.includes("honeypot"))).toBe(true);
+
+    // 5. Clamping upper bound (> 100,000 -> 100,000) -> SOLID at $100K is ~769 bps -> BLOCK
+    const clampedHigh = await s.checkSwapPrice(FIXTURE_MINTS.solid, 500_000);
+    expect(clampedHigh.amountUsd).toBe(100_000);
+    expect(clampedHigh.gapBps!).toBeGreaterThan(500);
+    expect(clampedHigh.verdict).toBe("BLOCK");
+
+    // 6. BLOCK on no Jupiter route
+    const noRouteSentinel = new Sentinel({
+      cg: new CoinGeckoClient({ fetchFn: fixtureFetch, defaultDataSource: "offline-fixture", dexFallback: false }),
+      rpc: new SolanaRpc(undefined, fixtureFetch),
+      jupiter: new JupiterClient({ fetchFn: jupiterFixtureFetch({}) }),
+    });
+    const noRoute = await noRouteSentinel.checkSwapPrice(FIXTURE_MINTS.solid, 500);
+    expect(noRoute.verdict).toBe("BLOCK");
+    expect(noRoute.jupiterExecUsd).toBeNull();
+    expect(noRoute.gapBps).toBeNull();
+
+    // 7. HTTP GET /price-check & MCP check_swap_quote parity
+    const opts = { sentinel: mkJ(), demoSentinel: mkJ(), x402: { payTo: "", priceUsdc: 0.02 } };
+    const httpRes = await handleWeb(new Request(`https://w.test/price-check?q=${FIXTURE_MINTS.solid}&amountUsd=2500&demo=1`), opts);
+    expect(httpRes.status).toBe(200);
+    const httpBody: any = await httpRes.json();
+    expect(httpBody.verdict).toBe("SAFE");
+    expect(httpBody.amountUsd).toBe(2500);
+    expect(httpBody.attribution).toBe(ATTRIBUTION);
+
+    expect((await handleWeb(new Request("https://w.test/price-check"), opts)).status).toBe(400);
+    expect((await handleWeb(new Request(`https://w.test/price-check?q=${FIXTURE_MINTS.solid}&amountUsd=nan`), opts)).status).toBe(400);
+    expect((await handleWeb(new Request(`https://w.test/price-check?q=${FIXTURE_MINTS.solid}`, { method: "POST" }), opts)).status).toBe(405);
+
+    const mcpQuote = await handleWeb(
+      new Request("https://w.test/mcp", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 503,
+          method: "tools/call",
+          params: { name: "check_swap_quote", arguments: { target: FIXTURE_MINTS.wash, amountUsd: 2500 } },
+        }),
+      }),
+      opts,
+    );
+    const mcpQuoteJson: any = await mcpQuote.json();
+    const quoteOut = JSON.parse(mcpQuoteJson.result.content[0].text);
+    expect(quoteOut.verdict).toBe("BLOCK");
+    expect(quoteOut.gapBps).toBeGreaterThan(500);
+  });
+
+  it("serializes & byte-decodes unsigned Solana Legacy Memo v2 transactions (compact-u16, Base58 32-byte keys, [1,0,1] header)", () => {
+    // Base58 & 32-byte pubkey checks
+    const sysProg = "11111111111111111111111111111111";
+    expect(decodeSolanaPubkey(sysProg)).toEqual(new Uint8Array(32));
+    expect(encodeBase58(new Uint8Array(32))).toBe(sysProg);
+    expect(encodeBase58(decodeSolanaPubkey(MEMO_PROGRAM_ID))).toBe(MEMO_PROGRAM_ID);
+    expect(encodeBase58(decodeSolanaPubkey(SOLANA_USDC_MINT))).toBe(SOLANA_USDC_MINT);
+    expect(encodeBase58(decodeSolanaPubkey(FIXTURE_BLOCKHASH))).toBe(FIXTURE_BLOCKHASH);
+    expect(isValidSolanaPubkey("BZzBzvG71psSKW9GHovEQvdhoF6hRNVJe6yWEyjYP1k3")).toBe(true);
+    expect(isValidSolanaPubkey("0OIlInvalidBase58111111111111111111111111")).toBe(false);
+    // 40-char synthetic fixture mints are ~29 bytes when Base58-decoded, NOT 32-byte wallet pubkeys
+    expect(isValidSolanaPubkey(FIXTURE_MINTS.rug)).toBe(false);
+
+    // compact-u16 boundary checks (1-byte, 2-byte >=128, 3-byte >=16384)
+    for (const v of [0, 1, 2, 127, 128, 139, 300, 16383, 16384, 65535]) {
+      const enc = encodeCompactU16(v);
+      const dec = decodeCompactU16(enc, 0);
+      expect(dec.value).toBe(v);
+      expect(dec.bytesRead).toBe(enc.length);
+    }
+    expect(encodeCompactU16(139)).toEqual(Uint8Array.from([0x8b, 0x01]));
+    expect(() => decodeCompactU16(Uint8Array.from([0x80, 0x00]))).toThrow(/overlong/i);
+
+    // Exact raw wire byte layout verification
+    const feePayer = "BZzBzvG71psSKW9GHovEQvdhoF6hRNVJe6yWEyjYP1k3";
+    const memoPayload = `cg-longtail-agent:v1:${FIXTURE_MINTS.wash}:CRITICAL:${"a".repeat(64)}`; // 135 bytes (>= 128 -> 2-byte compact-u16!)
+    expect(new TextEncoder().encode(memoPayload).length).toBe(135);
+
+    const b64 = buildUnsignedMemoTransaction({
+      feePayer,
+      recentBlockhash: FIXTURE_BLOCKHASH,
+      memoUtf8: memoPayload,
+    });
+    const raw = base64ToUint8(b64);
+
+    // Byte-by-byte raw offset proof:
+    expect(raw[0]).toBe(1); // 1 signature slot
+    expect(raw.slice(1, 65)).toEqual(new Uint8Array(64)); // 64 zero bytes (unsigned)
+    expect(Array.from(raw.slice(65, 68))).toEqual([1, 0, 1]); // header: [1, 0, 1]
+    expect(raw[68]).toBe(2); // 2 account keys
+    expect(raw.slice(69, 101)).toEqual(decodeSolanaPubkey(feePayer)); // 32B feePayer
+    expect(raw.slice(101, 133)).toEqual(decodeSolanaPubkey(MEMO_PROGRAM_ID)); // 32B Memo v2 program
+    expect(raw.slice(133, 165)).toEqual(decodeSolanaPubkey(FIXTURE_BLOCKHASH)); // 32B recentBlockhash
+    expect(raw[165]).toBe(1); // 1 compiled instruction
+    expect(raw[166]).toBe(1); // programIdIndex = 1 (Memo v2)
+    expect(raw[167]).toBe(0); // 0 instruction account indices
+    expect(Array.from(raw.slice(168, 170))).toEqual([135 & 0x7f | 0x80, 135 >> 7]); // 2-byte compact-u16 for 135B memo
+    expect(new TextDecoder().decode(raw.slice(170))).toBe(memoPayload);
+    expect(raw.length).toBe(170 + 135);
+
+    // Full structural decoder round-trip
+    const decoded = deserializeSolanaLegacyTx(b64);
+    expect(decoded.isUnsigned).toBe(true);
+    expect(decoded.signatures).toHaveLength(1);
+    expect(decoded.header).toEqual({
+      numRequiredSignatures: 1,
+      numReadonlySignedAccounts: 0,
+      numReadonlyUnsignedAccounts: 1,
+    });
+    expect(decoded.accountKeys).toEqual([feePayer, MEMO_PROGRAM_ID]);
+    expect(decoded.recentBlockhash).toBe(FIXTURE_BLOCKHASH);
+    expect(decoded.instructions).toHaveLength(1);
+    expect(decoded.instructions[0].programIdIndex).toBe(1);
+    expect(decoded.instructions[0].programId).toBe(MEMO_PROGRAM_ID);
+    expect(decoded.instructions[0].accountKeyIndexes).toEqual([]);
+    expect(decoded.instructions[0].dataUtf8).toBe(memoPayload);
+  });
+
+  it("serves spec-compliant Solana Actions / Blinks v2 (GET /actions.json, GET/POST/OPTIONS /api/actions/attest, /icon.svg)", async () => {
+    const opts = { sentinel: mkJ(), demoSentinel: mkJ(), x402: { payTo: "", priceUsdc: 0.02 } };
+    const assertActionsHeaders = (res: Response) => {
+      expect(res.headers.get("Access-Control-Allow-Origin")).toBe("*");
+      expect(res.headers.get("Access-Control-Allow-Methods")).toContain("GET,POST,PUT,OPTIONS");
+      expect(res.headers.get("Access-Control-Allow-Headers")).toContain("X-Action-Version");
+      expect(res.headers.get("Access-Control-Allow-Headers")).toContain("X-Blockchain-Ids");
+      expect(res.headers.get("X-Action-Version")).toBe("2.1.3");
+      expect(res.headers.get("X-Blockchain-Ids")).toBe("solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp");
+    };
+
+    // 1. OPTIONS preflight on /actions.json and /api/actions/attest
+    const optManifest = await handleWeb(new Request("https://w.test/actions.json", { method: "OPTIONS" }), opts);
+    expect(optManifest.status).toBe(204);
+    assertActionsHeaders(optManifest);
+
+    const optAttest = await handleWeb(new Request("https://w.test/api/actions/attest", { method: "OPTIONS" }), opts);
+    expect(optAttest.status).toBe(204);
+    assertActionsHeaders(optAttest);
+
+    // 2. GET /actions.json
+    const manifestRes = await handleWeb(new Request("https://w.test/actions.json"), opts);
+    expect(manifestRes.status).toBe(200);
+    assertActionsHeaders(manifestRes);
+    const manifest = await manifestRes.json();
+    expect(manifest).toEqual({
+      rules: [
+        { pathPattern: "/api/actions/**", apiPath: "/api/actions/**" },
+        { pathPattern: "/attest/**", apiPath: "/api/actions/attest/**" },
+      ],
+    });
+
+    // 3. GET /icon.svg
+    const iconRes = await handleWeb(new Request("https://w.test/icon.svg"), opts);
+    expect(iconRes.status).toBe(200);
+    expect(iconRes.headers.get("content-type")).toContain("image/svg+xml");
+    assertActionsHeaders(iconRes);
+    expect(await iconRes.text()).toContain("Data by CoinGecko API");
+
+    // 4. GET /api/actions/attest?q=<mint>&demo=1
+    const getAct = await handleWeb(new Request(`https://w.test/api/actions/attest?q=${FIXTURE_MINTS.wash}&demo=1`), opts);
+    expect(getAct.status).toBe(200);
+    assertActionsHeaders(getAct);
+    const actBody: any = await getAct.json();
+    expect(actBody.type).toBe("action");
+    expect(actBody.icon).toBe("https://w.test/icon.svg");
+    expect(actBody.label).toBe("Anchor Memo v2 Proof");
+    expect(actBody.title).toContain("WASHY / SOL");
+    expect(actBody.description).toContain("citations");
+    expect(actBody.description).toContain("Data by CoinGecko API");
+    expect(actBody.links.actions.length).toBeGreaterThanOrEqual(2);
+    expect(actBody.links.actions[1].parameters[0].name).toBe("target");
+
+    // 5. POST /api/actions/attest?q=<mint>&demo=1 -> decodes back to exact Memo v2 SHA-256 digest!
+    const feePayer = "BZzBzvG71psSKW9GHovEQvdhoF6hRNVJe6yWEyjYP1k3";
+    const expectedDossier = await mkJ().analyze(FIXTURE_MINTS.wash, "free");
+    const postAct = await handleWeb(
+      new Request(`https://w.test/api/actions/attest?q=${FIXTURE_MINTS.wash}&demo=1`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ account: feePayer }),
+      }),
+      opts,
+    );
+    expect(postAct.status).toBe(200);
+    assertActionsHeaders(postAct);
+    const postBody: any = await postAct.json();
+    expect(postBody.type).toBe("transaction");
+    expect(typeof postBody.transaction).toBe("string");
+    expect(postBody.message).toContain("Data by CoinGecko API");
+
+    const decodedTx = deserializeSolanaLegacyTx(postBody.transaction);
+    expect(decodedTx.isUnsigned).toBe(true);
+    expect(decodedTx.signatures).toHaveLength(1);
+    expect(decodedTx.header).toEqual({
+      numRequiredSignatures: 1,
+      numReadonlySignedAccounts: 0,
+      numReadonlyUnsignedAccounts: 1,
+    });
+    expect(decodedTx.accountKeys).toEqual([feePayer, MEMO_PROGRAM_ID]);
+    expect(decodedTx.recentBlockhash).toBe(FIXTURE_BLOCKHASH);
+    expect(decodedTx.instructions).toHaveLength(1);
+    expect(decodedTx.instructions[0].dataUtf8).toBe(expectedDossier.attestation!.instruction.dataUtf8);
+
+    // 6. Rejects invalid Base58 / non-32-byte account or Memo program account with 400 + Actions CORS headers
+    const badAcct = await handleWeb(
+      new Request(`https://w.test/api/actions/attest?q=${FIXTURE_MINTS.wash}&demo=1`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ account: "not-a-valid-solana-pubkey" }),
+      }),
+      opts,
+    );
+    expect(badAcct.status).toBe(400);
+    assertActionsHeaders(badAcct);
+
+    const memoAsPayer = await handleWeb(
+      new Request(`https://w.test/api/actions/attest?q=${FIXTURE_MINTS.wash}&demo=1`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ account: MEMO_PROGRAM_ID }),
+      }),
+      opts,
+    );
+    expect(memoAsPayer.status).toBe(400);
+    assertActionsHeaders(memoAsPayer);
+
+    // 7. Deep-link path mapping (/attest/<mint> & /api/actions/attest/<mint>) matching /actions.json rules
+    const deepGet = await handleWeb(new Request(`https://w.test/attest/${FIXTURE_MINTS.solid}?demo=1`), opts);
+    expect(deepGet.status).toBe(200);
+    assertActionsHeaders(deepGet);
+    const deepGetBody: any = await deepGet.json();
+    expect(deepGetBody.title).toContain("SOLID / SOL");
+
+    const deepPost = await handleWeb(
+      new Request(`https://w.test/api/actions/attest/${FIXTURE_MINTS.solid}?demo=1`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ account: feePayer }),
+      }),
+      opts,
+    );
+    expect(deepPost.status).toBe(200);
+    assertActionsHeaders(deepPost);
+    const deepDecoded = deserializeSolanaLegacyTx(((await deepPost.json()) as any).transaction);
+    expect(deepDecoded.instructions[0].dataUtf8).toContain(`:${FIXTURE_MINTS.solid}:LOW:`);
+  });
+
+  it("renders v0.5.0 Judge 3-Min Showcase strip with Megafilter, Price Check, Blink Inspector, and 5-Tool MCP in GET /", async () => {
+    const html = await (
+      await handleWeb(new Request("https://w.test/"), { sentinel: mkJ(), x402: { payTo: "", priceUsdc: 0.02 } })
+    ).text();
+    expect(html).toContain("v0.5.0");
+    expect(html).toContain("JUDGE 3-MIN SHOWCASE");
+    expect(html).toContain("1. Megafilter Live Scan");
+    expect(html).toContain("2. Why-It-Moved + Wash Forensics");
+    expect(html).toContain("3. Pre-Trade Price Check ($2,500)");
+    expect(html).toContain("4. Solana Action / Blink Memo v2");
+    expect(html).toContain("5-Tool MCP");
+    expect(html).toContain("dial.to");
+    expect(html).toContain("/actions.json");
+    expect(html).toContain("Data by CoinGecko API");
+  });
+
+  it("enforces blind-review hardenings: X-Accept-* Blink CORS, {target} POST body fallback, %ZZ URIError 400, megafilter sort validation, 405 Allow, and tx header invariants", async () => {
+    const opts = { sentinel: mkJ(), demoSentinel: mkJ(), x402: { payTo: "", priceUsdc: 0.02 } };
+    const feePayer = "BZzBzvG71psSKW9GHovEQvdhoF6hRNVJe6yWEyjYP1k3";
+
+    // 1. P0: X-Accept-Action-Version & X-Accept-Blockchain-Ids allowed on OPTIONS preflight
+    const opt = await handleWeb(new Request("https://w.test/api/actions/attest", { method: "OPTIONS" }), opts);
+    expect(opt.status).toBe(204);
+    const allowHdrs = opt.headers.get("Access-Control-Allow-Headers") ?? "";
+    expect(allowHdrs).toContain("X-Accept-Action-Version");
+    expect(allowHdrs).toContain("X-Accept-Blockchain-Ids");
+
+    // 2. P1: POST /api/actions/attest?q={target} and ?q= fall through to body.data.target
+    for (const qs of ["?q=%7Btarget%7D&demo=1", "?q={target}&demo=1", "?q=&demo=1"]) {
+      const paramPost = await handleWeb(
+        new Request(`https://w.test/api/actions/attest${qs}`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ account: feePayer, data: { target: FIXTURE_MINTS.solid } }),
+        }),
+        opts,
+      );
+      expect(paramPost.status).toBe(200);
+      const paramBody: any = await paramPost.json();
+      const dec = deserializeSolanaLegacyTx(paramBody.transaction);
+      expect(dec.instructions[0].dataUtf8).toContain(`:${FIXTURE_MINTS.solid}:LOW:`);
+    }
+
+    // 3. P1: Malformed URL percent-encoding in /api/actions/attest/* and /attest/* returns 400 + Actions CORS (not 500)
+    for (const badPath of ["/api/actions/attest/%ZZ", "/attest/%E0%A4%A"]) {
+      const badUri = await handleWeb(new Request(`https://w.test${badPath}`), opts);
+      expect(badUri.status).toBe(400);
+      expect(badUri.headers.get("X-Action-Version")).toBe("2.1.3");
+      const errBody: any = await badUri.json();
+      expect(errBody.message).toContain("Invalid URL encoding");
+    }
+
+    // 4. P1: Megafilter sort validation on GET /scan, MCP scan_longtail, and CoinGeckoClient
+    for (const goodSort of [
+      "h24_volume_usd_desc",
+      "h24_tx_count_desc",
+      "pool_created_at_desc",
+      "reserve_in_usd_desc",
+      "h24_price_change_percentage_desc",
+      "h24_price_change_percentage_asc",
+    ]) {
+      const okSort = await handleWeb(
+        new Request(`https://w.test/scan?mode=megafilter&sort=${goodSort}&demo=1`),
+        opts,
+      );
+      expect(okSort.status).toBe(200);
+    }
+    const badHttpSort = await handleWeb(
+      new Request("https://w.test/scan?mode=megafilter&sort=invalid_sort&demo=1"),
+      opts,
+    );
+    expect(badHttpSort.status).toBe(400);
+
+    const badMcpSort: any = await (
+      await handleWeb(
+        new Request("https://w.test/mcp", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 601,
+            method: "tools/call",
+            params: { name: "scan_longtail", arguments: { mode: "megafilter", sort: "invalid_sort" } },
+          }),
+        }),
+        opts,
+      )
+    ).json();
+    expect(badMcpSort.error.code).toBe(-32602);
+
+    let upstreamHit = false;
+    const cgGuard = new CoinGeckoClient({
+      plan: "pro",
+      apiKey: "PRO_K",
+      fetchFn: (async () => {
+        upstreamHit = true;
+        return new Response("{}", { status: 200 });
+      }) as typeof fetch,
+    });
+    await expect(cgGuard.megafilterSolanaPools({ sort: "not_a_valid_sort" })).rejects.toThrow(/Invalid megafilter sort/);
+    expect(upstreamHit).toBe(false);
+
+    // 5. P2 + DeepSeek wire hardening: 405 Allow excludes PUT; deserializeSolanaLegacyTx enforces header counts; bytesEqual works
+    const putAct = await handleWeb(new Request("https://w.test/api/actions/attest", { method: "PUT" }), opts);
+    expect(putAct.status).toBe(405);
+    expect(putAct.headers.get("allow")).toBe("GET, POST, OPTIONS");
+
+    expect(bytesEqual(decodeSolanaPubkey(MEMO_PROGRAM_ID), decodeSolanaPubkey(MEMO_PROGRAM_ID))).toBe(true);
+    expect(bytesEqual(decodeSolanaPubkey(feePayer), decodeSolanaPubkey(MEMO_PROGRAM_ID))).toBe(false);
+
+    const validB64 = buildUnsignedMemoTransaction({
+      feePayer,
+      recentBlockhash: FIXTURE_BLOCKHASH,
+      memoUtf8: "cg-longtail-agent:v1:test",
+    });
+    const mutatedSigHeader = base64ToUint8(validB64);
+    mutatedSigHeader[65] = 2; // header.numRequiredSignatures = 2 while sigCount = 1
+    expect(() => deserializeSolanaLegacyTx(uint8ToBase64(mutatedSigHeader))).toThrow(/Signature count/);
+
+    const mutatedReadonlyCount = base64ToUint8(validB64);
+    mutatedReadonlyCount[67] = 5; // numRequiredSignatures(1) + numReadonlyUnsignedAccounts(5) = 6 > accountKeys(2)
+    expect(() => deserializeSolanaLegacyTx(uint8ToBase64(mutatedReadonlyCount))).toThrow(/Account key count/);
   });
 });

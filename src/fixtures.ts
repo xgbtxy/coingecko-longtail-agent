@@ -1,4 +1,10 @@
 import type { FetchFn } from "./coingecko.js";
+import { encodeBase58 } from "./solana-tx.js";
+
+/** Deterministic 32-byte Base58 recent blockhash for offline Actions/Blinks v2 tests and ?demo=1. */
+export const FIXTURE_BLOCKHASH = encodeBase58(
+  Uint8Array.from({ length: 32 }, (_, i) => i + 1),
+);
 
 const pad = (s: string) => (s + "1".repeat(40)).slice(0, 40);
 export const FIXTURE_MINTS = {
@@ -19,7 +25,12 @@ export const JUPITER_FIXTURE_TABLE: Record<string, { priceUsd: number; liquidity
 };
 const hoursAgo = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString();
 
-function poolItem(mint: string, name: string, a: Record<string, unknown>) {
+function poolItem(mint: string, name: string, a: Record<string, unknown>): {
+  id: string;
+  type: string;
+  attributes: Record<string, unknown> & { address: string; name: string };
+  relationships: { base_token: { data: { id: string; type: string } } };
+} {
   return {
     id: `solana_${pad("Pool" + name)}`, type: "pool",
     attributes: { address: pad("Pool" + name), name, ...a },
@@ -189,7 +200,38 @@ export const fixtureFetch: FetchFn = async (input, init) => {
     if (req.method === "getTokenLargestAccounts") {
       return json({ jsonrpc: "2.0", id: 1, result: { value: (d?.top ?? []).map((n, i) => ({ address: pad("Holder" + i), amount: String(n) })) } });
     }
+    if (req.method === "getLatestBlockhash") {
+      return json({
+        jsonrpc: "2.0",
+        id: 1,
+        result: {
+          context: { slot: 312000000 },
+          value: { blockhash: FIXTURE_BLOCKHASH, lastValidBlockHeight: 298000000 },
+        },
+      });
+    }
     return json({ jsonrpc: "2.0", id: 1, error: { message: "unsupported" } });
+  }
+  if (url.includes("/pools/megafilter")) {
+    const u = new URL(url, "https://pro-api.coingecko.com");
+    const minRes = Number(u.searchParams.get("reserve_in_usd_min") ?? 0);
+    const minVol = Number(u.searchParams.get("h24_volume_usd_min") ?? 0);
+    const sort = u.searchParams.get("sort") ?? "h6_trending";
+    let rows = POOLS.filter((p) => {
+      const liq = Number(p.attributes.reserve_in_usd ?? 0);
+      const vol = Number((p.attributes.volume_usd as { h24?: string } | undefined)?.h24 ?? 0);
+      if (Number.isFinite(minRes) && minRes > 0 && liq < minRes) return false;
+      if (Number.isFinite(minVol) && minVol > 0 && vol < minVol) return false;
+      return true;
+    });
+    if (sort === "h24_volume_usd_desc") {
+      rows = [...rows].sort(
+        (a, b) =>
+          Number((b.attributes.volume_usd as { h24?: string })?.h24 ?? 0)
+          - Number((a.attributes.volume_usd as { h24?: string })?.h24 ?? 0),
+      );
+    }
+    return json({ data: rows });
   }
   const infoMatch = url.match(/tokens\/([^/?]+)\/info/);
   if (infoMatch) {

@@ -18,6 +18,36 @@ export interface PoolsResult {
   pools: Pool[];
   dataSource: DataSource;
   fallbackNotice?: string;
+  endpoint?: string;
+}
+
+export const VALID_MEGAFILTER_SORTS = [
+  "h6_trending",
+  "h1_trending",
+  "h24_trending",
+  "m5_trending",
+  "h24_volume_usd_desc",
+  "h24_tx_count_desc",
+  "pool_created_at_desc",
+  "reserve_in_usd_desc",
+  "h24_price_change_percentage_desc",
+  "h24_price_change_percentage_asc",
+] as const;
+
+export type MegafilterSort = (typeof VALID_MEGAFILTER_SORTS)[number];
+
+const VALID_MEGAFILTER_SORT_SET = new Set<string>(VALID_MEGAFILTER_SORTS);
+
+export function isValidMegafilterSort(v: string): v is MegafilterSort {
+  return VALID_MEGAFILTER_SORT_SET.has(v);
+}
+
+export interface MegafilterOpts {
+  minReserveUsd?: number;
+  minVolume24hUsd?: number;
+  sort?: string;
+  limit?: number;
+  page?: number;
 }
 
 export interface AuxResult<T> {
@@ -207,6 +237,7 @@ export function parseTradeForensics(json: any): TradeForensics | null {
 export class CoinGeckoClient {
   private f: FetchFn;
   private base: string;
+  private isPro: boolean;
   private hasKey: boolean;
   private customBase: boolean;
   private ttlMs: number;
@@ -223,6 +254,7 @@ export class CoinGeckoClient {
   constructor(cfg: CGConfig = {}) {
     this.f = cfg.fetchFn ?? ((i, n) => fetch(i, n));
     const pro = cfg.plan === "pro";
+    this.isPro = pro;
     this.hasKey = Boolean(cfg.apiKey);
     this.customBase = Boolean(cfg.baseUrl);
     this.ttlMs = cfg.cacheTtlMs ?? 0;
@@ -232,13 +264,13 @@ export class CoinGeckoClient {
     this.cacheNamespace = `${pro ? "pro" : "demo"}-${this.hasKey ? "keyed" : "keyless"}`;
     this.timeoutMs = cfg.timeoutMs ?? (cfg.fetchFn ? 0 : 8000);
     this.base = cfg.baseUrl ?? (pro ? "https://pro-api.coingecko.com/api/v3/onchain" : "https://api.coingecko.com/api/v3/onchain");
-    if (!cfg.baseUrl) this.headers["user-agent"] = "coingecko-longtail-agent/0.4.0";
+    if (!cfg.baseUrl) this.headers["user-agent"] = "coingecko-longtail-agent/0.5.0";
     if (cfg.apiKey) this.headers[pro ? "x-cg-pro-api-key" : "x-cg-demo-api-key"] = cfg.apiKey;
     this.dex = new DexScreenerClient({ fetchFn: this.f, timeoutMs: this.timeoutMs || 8000 });
   }
 
   private edgeKey(key: string): string {
-    return `https://cache.coingecko-longtail-agent.internal/v0.4.0/${this.cacheNamespace}/${encodeURIComponent(key)}`;
+    return `https://cache.coingecko-longtail-agent.internal/v0.5.0/${this.cacheNamespace}/${encodeURIComponent(key)}`;
   }
 
   private async readCache(key: string): Promise<PoolsResult | null> {
@@ -482,6 +514,122 @@ export class CoinGeckoClient {
       }
     }
     return res;
+  }
+
+  /**
+   * CoinGecko Analyst Pro exclusive `/onchain/pools/megafilter` multi-criteria Solana screening.
+   * On non-Pro plans, offline fixtures, or transient Pro errors, gracefully falls back to
+   * merging `trending_pools` + `new_pools` with identical reserve/volume/sort filtering.
+   */
+  async megafilterSolanaPools(opts: MegafilterOpts = {}): Promise<PoolsResult & { endpoint: string }> {
+    const sort = opts.sort && opts.sort.trim() ? opts.sort.trim() : "h6_trending";
+    if (!isValidMegafilterSort(sort)) {
+      throw new Error(`Invalid megafilter sort "${sort}" (allowed: ${VALID_MEGAFILTER_SORTS.join(", ")})`);
+    }
+    const minRes = opts.minReserveUsd !== undefined && Number.isFinite(opts.minReserveUsd) && opts.minReserveUsd > 0
+      ? opts.minReserveUsd
+      : undefined;
+    const minVol = opts.minVolume24hUsd !== undefined && Number.isFinite(opts.minVolume24hUsd) && opts.minVolume24hUsd > 0
+      ? opts.minVolume24hUsd
+      : undefined;
+    const limit = opts.limit !== undefined && Number.isFinite(opts.limit)
+      ? Math.min(50, Math.max(1, Math.trunc(opts.limit)))
+      : undefined;
+    const page = opts.page !== undefined && Number.isFinite(opts.page) && opts.page > 1
+      ? Math.trunc(opts.page)
+      : undefined;
+
+    const qs = [
+      "networks=solana",
+      "include=base_token,quote_token,dex",
+      `sort=${encodeURIComponent(sort)}`,
+      ...(minRes !== undefined ? [`reserve_in_usd_min=${minRes}`] : []),
+      ...(minVol !== undefined ? [`h24_volume_usd_min=${minVol}`] : []),
+      ...(page !== undefined ? [`page=${page}`] : []),
+    ].join("&");
+    const path = `/pools/megafilter?${qs}`;
+    const fullEndpoint = `/onchain${path}`;
+
+    const filterAndSlice = (pools: Pool[]): Pool[] => {
+      let rows = pools.filter((p) => {
+        if (minRes !== undefined && p.liquidityUsd < minRes) return false;
+        if (minVol !== undefined && p.volume24hUsd < minVol) return false;
+        return true;
+      });
+      if (sort === "h24_volume_usd_desc") {
+        rows = [...rows].sort((a, b) => b.volume24hUsd - a.volume24hUsd);
+      } else if (sort === "reserve_in_usd_desc") {
+        rows = [...rows].sort((a, b) => b.liquidityUsd - a.liquidityUsd);
+      } else if (sort === "h24_tx_count_desc") {
+        rows = [...rows].sort((a, b) => (b.buys24h + b.sells24h) - (a.buys24h + a.sells24h));
+      } else if (sort === "pool_created_at_desc") {
+        rows = [...rows].sort((a, b) => Date.parse(b.createdAt ?? "0") - Date.parse(a.createdAt ?? "0"));
+      } else if (sort === "h24_price_change_percentage_desc") {
+        rows = [...rows].sort((a, b) => b.priceChange24hPct - a.priceChange24hPct);
+      } else if (sort === "h24_price_change_percentage_asc") {
+        rows = [...rows].sort((a, b) => a.priceChange24hPct - b.priceChange24hPct);
+      }
+      return limit !== undefined ? rows.slice(0, limit) : rows;
+    };
+
+    let proFallbackErr = "";
+    if (this.isPro) {
+      const cached = await this.readCache(path);
+      if (cached) {
+        return { ...cached, pools: filterAndSlice(cached.pools), endpoint: fullEndpoint };
+      }
+      let status: number | null = null;
+      try {
+        const res = await this.fetchWithTimeout(this.base + path, { headers: this.headers });
+        if (res.ok) {
+          const saved = await this.writeCache(path, {
+            pools: this.pools(await res.json()),
+            dataSource: this.defaultSource,
+          });
+          return { ...saved, pools: filterAndSlice(saved.pools), endpoint: fullEndpoint };
+        }
+        status = res.status;
+        proFallbackErr = `CoinGecko Pro megafilter HTTP ${res.status}`;
+      } catch (e) {
+        proFallbackErr = `CoinGecko Pro megafilter network error (${e instanceof Error ? e.message : String(e)})`;
+      }
+      if (status !== null && status !== 404 && !isFallbackStatus(status)) {
+        throw new Error(`${proFallbackErr} for /pools/megafilter`);
+      }
+    }
+
+    const [trendingRes, freshRes] = await Promise.allSettled([
+      this.trendingPoolsMeta(),
+      this.newPoolsMeta(page ?? 1),
+    ]);
+    if (trendingRes.status === "rejected" && freshRes.status === "rejected") {
+      throw trendingRes.reason;
+    }
+    const okList: PoolsResult[] = [];
+    if (trendingRes.status === "fulfilled") okList.push(trendingRes.value);
+    if (freshRes.status === "fulfilled") okList.push(freshRes.value);
+
+    const uniq = new Map<string, Pool>();
+    for (const r of okList) {
+      for (const p of r.pools) {
+        if (!uniq.has(p.address)) uniq.set(p.address, p);
+      }
+    }
+    const upstreamFb = okList.find((r) => Boolean(r.fallbackNotice));
+    const dataSource: DataSource = upstreamFb?.dataSource ?? okList[0]?.dataSource ?? this.defaultSource;
+    const fallbackNotice = upstreamFb?.fallbackNotice
+      ?? (proFallbackErr
+        ? `${proFallbackErr}; fell back to trending_pools + new_pools with local megafilter thresholds`
+        : this.defaultSource === "offline-fixture"
+          ? undefined
+          : "CoinGecko /onchain/pools/megafilter requires Analyst Pro plan; filtered public trending_pools + new_pools");
+
+    return {
+      pools: filterAndSlice([...uniq.values()]),
+      dataSource,
+      endpoint: this.isPro && !proFallbackErr ? fullEndpoint : "/networks/solana/trending_pools+/new_pools",
+      ...(fallbackNotice ? { fallbackNotice } : {}),
+    };
   }
 
   newPools(page = 1): Promise<Pool[]> { return this.newPoolsMeta(page).then((r) => r.pools); }
