@@ -31,12 +31,13 @@
 1. **100% Data Grounding & Zero Hallucinations (`citations[]`)** — Zero invented LLM numbers: every dossier, `/why-moved`, and `/price-check` report emits structured source citations (`[CG-POOL-*]`, `[CG-INFO-*]`, `[CG-OHLCV-*]`, `[CG-TRADES-*]`, `[SOL-RPC-*]`, `[JUP-EXIT-*]`, `[JUP-QUOTE-*]`) tracing every metric to its exact CoinGecko Pro endpoint, JSON field path, and UTC fetch timestamp.
 2. **Deep CoinGecko Analyst Pro Utilization (8 Onchain Endpoints incl. Exclusive `megafilter`)** — Combines Analyst Pro `/onchain/pools/megafilter` multi-criteria Solana discovery + standard pool feeds with deep forensic intelligence (`tokens/{mint}/info` GT Trust Score/honeypot/dev holdings, `pools/{pool}/ohlcv/hour` 12h price/volume surge multiple, and `pools/{pool}/trades` wallet-level round-trip wash-bot detection).
 3. **Every Flagship Track Use Case Unified** — Delivers *Token Due-Diligence* (`/analyze`, `/compare`), *"Why Did It Move?"* (`/why-moved`), AND *Pre-Trade Swap Price-Check Gate* (`/price-check`, MCP `check_swap_quote`) in one cohesive agent, catching `7.5x+` paper-liquidity illusions (`>500 bps` execution gaps -> `BLOCK`) before autonomous agents get rugged.
-4. **Native Solana Actions / Blinks v2 + x402 v2 + 5-Tool MCP** — Serves spec-compliant Solana Actions (`GET /actions.json`, `GET/POST /api/actions/attest`, `X-Action-Version: 2.1.3`) building real unsigned serialized Solana Legacy Memo v2 transactions (`zero` private keys), plus x402scan-verified Solana USDC **x402 v2** settlement and `5` annotated MCP tools.
+4. **Native Solana Actions / Blinks v2 + x402 v2 + 5-Tool MCP** — Serves spec-compliant Solana Actions (`GET /actions.json`, `GET/POST /api/actions/attest` & `GET/POST /api/actions/price-check`, `X-Action-Version: 2.1.3`) building real unsigned serialized Solana Legacy Memo v2 transactions (`zero` private keys), plus x402scan-verified Solana USDC **x402 v2** fail-closed settlement and `5` annotated MCP tools.
 
 ## Quick Verification
 ```bash
 npm install
-npm test && npm run typecheck          # 72 deterministic unit + HTTP + MCP + x402 + Actions/Blinks + forensics tests
+npm test && npm run typecheck          # 75 deterministic unit + HTTP + MCP + x402 + Actions/Blinks + forensics tests
+npm run test:live                      # live smoke test against CoinGecko Onchain + Solana Mainnet RPC + Jupiter + Cloudflare Worker
 npm run demo                           # offline CRITICAL dossier (GT intel + OHLCV + 3-tier exit + citations + Memo v2)
 npx tsx src/cli.ts why-moved WashTradeFixtureMint11111111111111111111 --offline
 npx tsx src/cli.ts compare SoundFixtureMint111111111111111111111111,WashTradeFixtureMint11111111111111111111,RugRiskFixtureMint1111111111111111111111 --offline

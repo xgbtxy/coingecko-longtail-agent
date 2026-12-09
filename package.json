@@ -2,12 +2,20 @@
   "name": "coingecko-longtail-agent",
   "version": "0.5.0",
   "description": "Solana Long-Tail Alpha & Risk Sentinel - Data by CoinGecko API",
+  "license": "MIT",
+  "homepage": "https://coingecko-longtail-agent.yan8925298.workers.dev",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/xgbtxy/coingecko-longtail-agent.git"
+  },
   "type": "module",
   "private": true,
   "engines": { "node": ">=22" },
   "scripts": {
     "test": "vitest run",
+    "test:live": "node --env-file-if-exists=.env -e \"process.env.LIVE='1';process.env.NODE_USE_ENV_PROXY='1';import('node:child_process').then(c=>process.exit(c.spawnSync(process.execPath,['./node_modules/vitest/vitest.mjs','run','test/live.smoke.test.ts'],{stdio:'inherit'}).status??1))\"",
     "typecheck": "tsc --noEmit",
+    "deploy": "wrangler deploy",
     "cli": "tsx src/cli.ts",
     "serve": "tsx src/cli.ts serve",
     "demo": "tsx src/cli.ts analyze RugRiskFixtureMint1111111111111111111111 --premium --offline"

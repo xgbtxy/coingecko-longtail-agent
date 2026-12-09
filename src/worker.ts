@@ -4,6 +4,7 @@ import { JupiterClient, jupiterFixtureFetch } from "./jupiter.js";
 import { Sentinel } from "./agent.js";
 import { fixtureFetch, JUPITER_FIXTURE_TABLE } from "./fixtures.js";
 import { handleWeb } from "./app.js";
+import { normalizePriceUsdc } from "./x402.js";
 
 export interface WorkerEnv {
   COINGECKO_API_KEY?: string;
@@ -45,6 +46,10 @@ export function getSentinels(env: WorkerEnv): { demoSentinel: Sentinel; liveSent
       ),
       jupiter: new JupiterClient({ baseUrl: env.JUPITER_QUOTE_URL || undefined }),
     });
+    if (liveCache.size >= 8) {
+      const oldest = liveCache.keys().next().value;
+      if (oldest !== undefined) liveCache.delete(oldest);
+    }
     liveCache.set(sig, liveSentinel);
   }
   return { demoSentinel, liveSentinel };
@@ -53,14 +58,20 @@ export function getSentinels(env: WorkerEnv): { demoSentinel: Sentinel; liveSent
 export default {
   fetch(request: Request, env: WorkerEnv) {
     const { demoSentinel, liveSentinel } = getSentinels(env);
+    let isLocalHost = false;
+    try {
+      isLocalHost = /^(localhost|127\.0\.0\.1|\[::1\])$/i.test(new URL(request.url).hostname);
+    } catch {
+      isLocalHost = false;
+    }
     return handleWeb(request, {
       sentinel: liveSentinel,
       demoSentinel,
       x402: {
-        payTo: env.X402_PAY_TO ?? "",
-        priceUsdc: Number(env.X402_PRICE_USDC ?? 0.02),
-        facilitatorUrl: env.X402_FACILITATOR_URL || undefined,
-        devMode: env.X402_DEV_MODE === "1",
+        payTo: (env.X402_PAY_TO ?? "").trim(),
+        priceUsdc: normalizePriceUsdc(env.X402_PRICE_USDC),
+        facilitatorUrl: env.X402_FACILITATOR_URL?.trim() || undefined,
+        devMode: isLocalHost && env.X402_DEV_MODE === "1",
       },
     });
   },

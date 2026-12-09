@@ -87,7 +87,13 @@ export class SolanaRpc {
       if (this.timeoutMs > 0 && !isValidSolanaPubkey(mint)) return null;
       const fastTimeout = this.timeoutMs > 0 ? Math.min(this.timeoutMs, 1400) : undefined;
       const big = await this.call("getTokenLargestAccounts", [mint], fastTimeout, signal);
-      return (big?.value ?? []).map((v: any) => Number(v.amount));
+      if (!Array.isArray(big?.value)) return null;
+      const parsed = big.value
+        .map((v: any) =>
+          v?.amount === null || v?.amount === undefined || v?.amount === "" ? Number.NaN : Number(v.amount),
+        )
+        .filter((n: number) => Number.isFinite(n) && n >= 0);
+      return parsed.length > 0 ? parsed : null;
     } catch {
       return null;
     }
@@ -119,9 +125,9 @@ export class SolanaRpc {
     };
     const amts = await largestPromise;
     const total = Number(info.supply);
-    if (amts && amts.length && total > 0) {
-      out.top1Pct = (amts[0] / total) * 100;
-      out.top10Pct = (amts.slice(0, 10).reduce((a, b) => a + b, 0) / total) * 100;
+    if (amts && amts.length && Number.isFinite(total) && total > 0) {
+      out.top1Pct = Math.min(100, (amts[0] / total) * 100);
+      out.top10Pct = Math.min(100, (amts.slice(0, 10).reduce((a, b) => a + b, 0) / total) * 100);
     }
     return out;
   }

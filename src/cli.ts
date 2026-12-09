@@ -4,6 +4,7 @@ import { Sentinel } from "./agent.js";
 import { fixtureFetch, FIXTURE_MINTS, JUPITER_FIXTURE_TABLE } from "./fixtures.js";
 import { JupiterClient, jupiterFixtureFetch } from "./jupiter.js";
 import { createApp } from "./server.js";
+import { normalizePriceUsdc } from "./x402.js";
 
 function build(offline: boolean) {
   const f = offline ? fixtureFetch : undefined;
@@ -47,7 +48,7 @@ async function main() {
     else { console.log(`Solana long-tail scan (${r.mode}) - ${r.attribution}`); for (const x of r.results) console.log(`${x.name.padEnd(14)} risk ${String(x.riskScore).padStart(3)} ${x.level.padEnd(8)} opp ${String(x.opportunity).padStart(3)}  ${x.mint}`); }
   } else if (cmd === "serve") {
     const e = process.env;
-    const app = createApp({ sentinel: s, x402: { payTo: e.X402_PAY_TO ?? "", priceUsdc: Number(e.X402_PRICE_USDC ?? 0.02), facilitatorUrl: e.X402_FACILITATOR_URL || undefined, devMode: e.X402_DEV_MODE === "1" } });
+    const app = createApp({ sentinel: s, x402: { payTo: (e.X402_PAY_TO ?? "").trim(), priceUsdc: normalizePriceUsdc(e.X402_PRICE_USDC), facilitatorUrl: e.X402_FACILITATOR_URL?.trim() || undefined, devMode: e.X402_DEV_MODE === "1" } });
     const port = Number(e.PORT ?? 8787);
     app.listen(port, () => console.log(`listening on :${port} (${offline ? "offline fixtures" : "live"}) - Data by CoinGecko API`));
   } else {

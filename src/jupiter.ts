@@ -4,6 +4,7 @@ import type { FetchFn } from "./coingecko.js";
 export const JUPITER_QUOTE_URL = "https://lite-api.jup.ag/swap/v1/quote";
 export const SELL_SIZES_USD = [500, 2500, 10000] as const;
 export const SLIPPAGE_FLAG_PCT = 15;
+export const SPL_U64_MAX = 18_446_744_073_709_551_615n;
 
 export interface JupiterOpts { baseUrl?: string; fetchFn?: FetchFn; timeoutMs?: number; sizesUsd?: readonly number[] }
 
@@ -49,12 +50,18 @@ export class JupiterClient {
     }
     const dec = Number.isInteger(decimals) && decimals >= 0 && decimals <= 18 ? decimals : 6;
     const scale = 10 ** dec;
-    const rawAmount = Math.floor((sellUsd / priceUsd) * scale);
-    if (!Number.isFinite(rawAmount) || rawAmount < 0) return { ...base, error: "invalid swap amount" };
+    const rawFloat = (sellUsd / priceUsd) * scale;
+    if (!Number.isFinite(rawFloat) || rawFloat < 0 || rawFloat > Number(SPL_U64_MAX)) {
+      return { ...base, error: "invalid swap amount" };
+    }
+    const rawAmount = Math.floor(rawFloat);
     let amount: bigint;
     try {
       amount = BigInt(Math.max(1, rawAmount));
     } catch {
+      return { ...base, error: "invalid swap amount" };
+    }
+    if (amount > SPL_U64_MAX) {
       return { ...base, error: "invalid swap amount" };
     }
     const inAmountRaw = amount.toString();

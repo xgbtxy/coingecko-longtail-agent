@@ -5,7 +5,7 @@
 > **Data by CoinGecko API** — Superteam x CoinGecko "Long Tail" Hackathon, **AI Agents track**.
 
 - **Live Demo & Interactive 3-Min Judge Terminal UI**: https://coingecko-longtail-agent.yan8925298.workers.dev (live **CoinGecko Analyst Pro API** Solana queries + `?demo=1` deterministic fixture mode)
-- **Solana Actions & Blinks v2 Manifest**: [/actions.json](https://coingecko-longtail-agent.yan8925298.workers.dev/actions.json) · [/api/actions/attest](https://coingecko-longtail-agent.yan8925298.workers.dev/api/actions/attest)
+- **Solana Actions & Blinks v2 Manifest**: [/actions.json](https://coingecko-longtail-agent.yan8925298.workers.dev/actions.json) · [/api/actions/attest](https://coingecko-longtail-agent.yan8925298.workers.dev/api/actions/attest) · [/api/actions/price-check](https://coingecko-longtail-agent.yan8925298.workers.dev/api/actions/price-check)
 - **x402 v2 Discovery, OpenAPI 3.1 & `llms.txt`**: [/.well-known/x402](https://coingecko-longtail-agent.yan8925298.workers.dev/.well-known/x402) · [/openapi.json](https://coingecko-longtail-agent.yan8925298.workers.dev/openapi.json) · [/llms.txt](https://coingecko-longtail-agent.yan8925298.workers.dev/llms.txt)
 - **HD Demo Video (44s Live Walkthrough)**: https://github.com/xgbtxy/coingecko-longtail-agent/releases/download/v0.5.0/coingecko-longtail-demo-v0.5.0.mp4
 - **x402scan Verified Listing (Solana USDC v2, 0 errors / 0 warnings)**: https://www.x402scan.com/server/c5162bc1-30f4-453e-b328-d7b69f2c8319
@@ -26,8 +26,8 @@ An autonomous, 100% read-only due-diligence, **"Why Did It Move?"** attribution,
 2. **Pre-Trade Swap Price-Check Gate (`GET /price-check` & 5th MCP Tool `check_swap_quote`)**:
    - Directly implements pre-trade price-check protection for autonomous trading agents: compares live **CoinGecko Onchain spot USD price** (`coingeckoSpotUsd`) against a live read-only **Jupiter USDC swap quote** (`jupiterExecUsd`) for `amountUsd` (`$50..$100,000`, default `$1,000`).
    - Computes `gapBps`, `priceImpactPct`, `verdict` (`SAFE` `<= 150 bps` & clean risk profile, `WARN` `150–500 bps` or medium/high flags, `BLOCK` `> 500 bps` or honeypot / `CRITICAL` / no route), `reasons[]`, `citations[]` (`[CG-POOL-*]`, `[JUP-QUOTE-*]`), and an unsigned Memo v2 SHA-256 attestation.
-3. **Real Spec-Compliant Solana Actions & Blinks v2 (`GET /actions.json`, `GET/POST /api/actions/attest`)**:
-   - Serves `/actions.json` and `/api/actions/attest` with full Actions v2 headers (`X-Action-Version: 2.1.3`, `X-Blockchain-Ids: solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp`, `OPTIONS` preflight CORS) and `/icon.svg`.
+3. **Real Spec-Compliant Solana Actions & Blinks v2 (`GET /actions.json`, `GET/POST /api/actions/attest` & `/api/actions/price-check`)**:
+   - Serves `/actions.json`, `/api/actions/attest` (Risk Audit Memo Proof), and `/api/actions/price-check` (Pre-Trade Swap-Gate Memo Proof) with full Actions v2 headers (`X-Action-Version: 2.1.3`, `X-Blockchain-Ids: solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp`, `OPTIONS` preflight CORS) and `/icon.svg`.
    - Zero heavy SDK bloat and **zero server private keys**: `src/solana-tx.ts` implements a pure-TypeScript Base58 codec, `compact-u16` short-vec encoder/decoder, and **Solana Legacy Message & Unsigned Transaction serializer**, returning a valid Base64 transaction (`[1 empty 64B sig slot][header 1,0,1][feePayer, MemoSq4g...][32B blockhash][Memo v2 UTF-8 SHA-256 proof]`) ready for any Blink wallet to sign.
 4. **Upgraded Interactive 3-Minute Judge Showcase UI & 5-Tool Streamable HTTP MCP (`/mcp`)**:
    - Adds a 5-step **"Judge 3-Min Showcase"** strip in `GET /` covering Megafilter Live Scan, Why-It-Moved + Wash Forensics, `$2,500` Pre-Trade Price Check, interactive Solana Action / Blink Memo v2 Inspector (`dial.to` URL + 1-click unsigned tx builder), and live Solana USDC `x402 v2` HTTP `402` challenge + 5 annotated MCP tools (`analyze_token`, `explain_price_move`, `scan_longtail`, `compare_longtail_tokens`, `check_swap_quote`).
@@ -67,8 +67,9 @@ flowchart LR
 ```bash
 npm install
 cp .env.example .env     # optional: COINGECKO_API_KEY, COINGECKO_PLAN=pro, SOLANA_RPC_URL, X402_*
-npm run typecheck && npm test
-npm run demo             # offline deterministic CRITICAL dossier with citations & Memo v2
+npm run typecheck && npm test   # deterministic offline unit + HTTP + MCP + x402 + Actions/Blinks suite
+npm run test:live               # optional live smoke test (CoinGecko Onchain + Solana RPC + Jupiter + deployed Worker)
+npm run demo                    # offline deterministic CRITICAL dossier with citations & Memo v2
 ```
 
 ## CLI
@@ -88,7 +89,7 @@ npx tsx src/cli.ts serve [--offline]        # HTTP + Visual Terminal + Actions/B
 - `GET /why-moved?q=<mint|query>` — Focused "Why Did It Move?" cited price & order-flow catalyst attribution
 - `GET /price-check?q=<mint|query>&amountUsd=1000` — Pre-trade CoinGecko spot vs Jupiter USDC swap quote gate (`SAFE | WARN | BLOCK`, `gapBps`, `citations[]`, Memo v2)
 - `GET /compare?q=<m1>,<m2>[,<m3>...]` — Side-by-side comparison matrix for 2–5 tokens (`recommendedPick` + `highestRiskWarning`)
-- `GET /actions.json` · `GET /api/actions/attest?q=<mint>` · `POST /api/actions/attest?q=<mint>` — Solana Actions & Blinks v2 (`X-Action-Version: 2.1.3`) returning unsigned Base64 Solana Legacy Memo v2 transactions
+- `GET /actions.json` · `GET/POST /api/actions/attest?q=<mint>` · `GET/POST /api/actions/price-check?q=<mint>&amountUsd=2500` — Solana Actions & Blinks v2 (`X-Action-Version: 2.1.3`) returning unsigned Base64 Solana Legacy Memo v2 transactions
 - `GET /premium/analyze?q=<mint>` — Full dossier gated by **x402 v2 Solana USDC** (`HTTP 402` + `PAYMENT-REQUIRED`)
 - `POST /mcp` — Streamable HTTP MCP JSON-RPC 2.0 (`analyze_token`, `explain_price_move`, `scan_longtail`, `compare_longtail_tokens`, `check_swap_quote`)
 - `GET /llms.txt` · `GET /.well-known/x402` · `GET /openapi.json` · `GET /icon.svg` · `GET /health`

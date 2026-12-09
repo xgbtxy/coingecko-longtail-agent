@@ -71,6 +71,17 @@ const num = (v: unknown): number => { const n = Number(v); return Number.isFinit
 const numOrNull = (v: unknown): number | null => { if (v === null || v === undefined || v === "") return null; const n = Number(v); return Number.isFinite(n) ? n : null; };
 const strOrNull = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
 const isFallbackStatus = (s: number): boolean => s === 401 || s === 403 || s === 429 || s >= 500;
+const KEY_PLAN_ERR_RE = /api[_\s-]?key|pro-api|demo|10002|10010|10011|plan|unauthorized|forbidden/i;
+
+async function isKeyOrPlan400(res: Response, hasKey: boolean): Promise<boolean> {
+  if (!hasKey || res.status !== 400) return false;
+  try {
+    const txt = await res.text();
+    return KEY_PLAN_ERR_RE.test(txt);
+  } catch {
+    return false;
+  }
+}
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export function parsePool(item: any): Pool | null {
@@ -392,16 +403,18 @@ export class CoinGeckoClient {
     };
 
     let status: number | null = null;
+    let planMismatch400 = false;
     try {
       const res = await this.fetchWithTimeout(this.base + path, { headers: this.headers });
       if (res.ok) return await saveAux(await res.json(), this.defaultSource);
       status = res.status;
       if (status === 404) return null;
+      planMismatch400 = await isKeyOrPlan400(res, this.hasKey);
     } catch {
       status = null;
     }
 
-    if (!this.customBase && (status === null || isFallbackStatus(status))) {
+    if (!this.customBase && (status === null || isFallbackStatus(status) || planMismatch400)) {
       try {
         const fb = await this.fetchWithTimeout("https://api.geckoterminal.com/api/v2" + path, {
           headers: { accept: "application/json" },
@@ -443,6 +456,7 @@ export class CoinGeckoClient {
     if (cached) return cached;
 
     let cgStatus: number | null = null;
+    let cgPlanMismatch = false;
     let cgError = "";
     try {
       const res = await this.fetchWithTimeout(this.base + path, { headers: this.headers });
@@ -453,18 +467,19 @@ export class CoinGeckoClient {
         });
       }
       cgStatus = res.status;
+      cgPlanMismatch = await isKeyOrPlan400(res, this.hasKey);
       cgError = `CoinGecko HTTP ${res.status}`;
     } catch (e) {
       cgError = `CoinGecko network error (${e instanceof Error ? e.message : String(e)})`;
     }
 
-    const shouldFallback = cgStatus === null || isFallbackStatus(cgStatus);
+    const shouldFallback = cgStatus === null || isFallbackStatus(cgStatus) || cgPlanMismatch;
     if (!shouldFallback) {
       throw new Error(`${cgError} for ${path.split("?")[0]}`);
     }
 
     let gtDetail = "";
-    if (!this.hasKey && !this.customBase) {
+    if (!this.customBase) {
       try {
         const fb = await this.fetchWithTimeout("https://api.geckoterminal.com/api/v2" + path, {
           headers: { accept: "application/json" },
@@ -473,6 +488,9 @@ export class CoinGeckoClient {
           return await this.writeCache(path, {
             pools: this.pools(await fb.json()),
             dataSource: "geckoterminal-v2",
+            ...(this.hasKey
+              ? { fallbackNotice: `${cgError}; served live CoinGecko Onchain pools via public GeckoTerminal v2 fallback` }
+              : {}),
           });
         }
         gtDetail = `GeckoTerminal HTTP ${fb.status}`;
@@ -591,6 +609,7 @@ export class CoinGeckoClient {
         return { ...cached, pools: filterAndSlice(cached.pools), endpoint: fullEndpoint };
       }
       let status: number | null = null;
+      let planMismatch400 = false;
       try {
         const res = await this.fetchWithTimeout(this.base + path, { headers: this.headers });
         if (res.ok) {
@@ -601,11 +620,12 @@ export class CoinGeckoClient {
           return { ...saved, pools: filterAndSlice(saved.pools), endpoint: fullEndpoint };
         }
         status = res.status;
+        planMismatch400 = await isKeyOrPlan400(res, this.hasKey);
         proFallbackErr = `CoinGecko Pro megafilter HTTP ${res.status}`;
       } catch (e) {
         proFallbackErr = `CoinGecko Pro megafilter network error (${e instanceof Error ? e.message : String(e)})`;
       }
-      if (status !== null && status !== 404 && !isFallbackStatus(status)) {
+      if (status !== null && status !== 404 && !isFallbackStatus(status) && !planMismatch400) {
         throw new Error(`${proFallbackErr} for /pools/megafilter`);
       }
     }

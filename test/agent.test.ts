@@ -20,7 +20,7 @@ import {
 } from "../src/solana-tx.js";
 import { createApp } from "../src/server.js";
 import { handleWeb } from "../src/app.js";
-import { paymentRequirements, settlePayment, SOLANA_MAINNET, verifyAndSettlePayment, verifyPayment } from "../src/x402.js";
+import { normalizePriceUsdc, paymentRequirements, settlePayment, SOLANA_MAINNET, verifyAndSettlePayment, verifyPayment, verifyPaymentDetailed } from "../src/x402.js";
 import { parseDexScreenerPair } from "../src/dexscreener.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -2000,5 +2000,204 @@ describe("v0.5.0 CoinGecko Pro Megafilter, Pre-Trade Swap Price-Check Gate & Sol
     const invalid2 = await liveRpc.getMintInfo(FIXTURE_MINTS.rug); // 29-byte synthetic fixture key skipped in live timeoutMs>0 mode
     expect(invalid2.exists).toBe(false);
     expect(calls).toBe(0);
+  });
+
+  it("hardens x402 payment edge cases (normalizePriceUsdc, empty/oversized headers, unconfigured payTo guard, ambiguous settle fail-closed, timeout, and dual PAYMENT-RESPONSE headers)", async () => {
+    expect(normalizePriceUsdc("")).toBe(0.02);
+    expect(normalizePriceUsdc(NaN)).toBe(0.02);
+    expect(normalizePriceUsdc(0)).toBe(0.02);
+    expect(normalizePriceUsdc(-1)).toBe(0.02);
+    expect(normalizePriceUsdc("0.05")).toBe(0.05);
+    expect(paymentRequirements({ payTo: "  Addr1  ", priceUsdc: Number.NaN, resource: "/r" }).accepts[0].amount).toBe("20000");
+
+    const baseCfg = {
+      payTo: "BZzBzvG71psSKW9GHovEQvdhoF6hRNVJe6yWEyjYP1k3",
+      priceUsdc: 0.02,
+      resource: "https://w.test/premium/analyze?q=" + FIXTURE_MINTS.solid,
+      facilitatorUrl: "https://facilitator.test",
+    };
+
+    // Rejects blank, oversized (>16KB), control-char, or unconfigured payTo before network call
+    let netCalls = 0;
+    const countFetch = (async () => {
+      netCalls++;
+      return new Response(JSON.stringify({ isValid: true, success: true }), { status: 200 });
+    }) as typeof fetch;
+
+    expect((await verifyPaymentDetailed("   ", { ...baseCfg, fetchFn: countFetch })).ok).toBe(false);
+    expect((await verifyPaymentDetailed("a".repeat(17_000), { ...baseCfg, fetchFn: countFetch })).ok).toBe(false);
+    expect((await verifyPaymentDetailed("bad\x00hdr", { ...baseCfg, fetchFn: countFetch })).ok).toBe(false);
+    expect((await verifyPaymentDetailed("tok", { ...baseCfg, payTo: "  ", fetchFn: countFetch })).ok).toBe(false);
+    expect((await verifyPaymentDetailed("dev-paid", { ...baseCfg, payTo: "", devMode: true, fetchFn: countFetch })).ok).toBe(false);
+    expect((await settlePayment("tok", { ...baseCfg, payTo: "", fetchFn: countFetch })).ok).toBe(false);
+    expect((await settlePayment("dev-paid", { ...baseCfg, payTo: "", devMode: true, fetchFn: countFetch })).ok).toBe(false);
+    expect(netCalls).toBe(0);
+
+    // Ambiguous /settle payloads ({ settled: true, success: false } or { success: true, errorReason: "..." }) MUST fail closed
+    const ambig1 = await settlePayment("tok", {
+      ...baseCfg,
+      fetchFn: (async () => new Response(JSON.stringify({ settled: true, success: false }), { status: 200 })) as typeof fetch,
+    });
+    expect(ambig1.ok).toBe(false);
+
+    const ambig2 = await settlePayment("tok", {
+      ...baseCfg,
+      fetchFn: (async () => new Response(JSON.stringify({ success: true, errorReason: "tx_reverted" }), { status: 200 })) as typeof fetch,
+    });
+    expect(ambig2.ok).toBe(false);
+    if (!ambig2.ok) expect(ambig2.error).toContain("tx_reverted");
+
+    // Facilitator timeout aborts hung /verify cleanly
+    const hungFetch = ((_u: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+      })) as typeof fetch;
+    const timedOut = await verifyPaymentDetailed("tok", { ...baseCfg, timeoutMs: 25, fetchFn: hungFetch });
+    expect(timedOut.ok).toBe(false);
+
+    // Unconfigured payTo with non-dev payment header returns 503 BEFORE calling facilitator
+    const uncfgRes = await handleWeb(
+      new Request(`https://w.test/premium/analyze?q=${FIXTURE_MINTS.solid}`, { headers: { "x-payment": "signed" } }),
+      { sentinel: mkJ(), x402: { payTo: "", priceUsdc: 0.02, facilitatorUrl: "https://facilitator.test", fetchFn: countFetch } },
+    );
+    expect(uncfgRes.status).toBe(503);
+    expect(netCalls).toBe(0);
+
+    // Empty PAYMENT-SIGNATURE falls back to non-empty X-PAYMENT; dev-paid emits PAYMENT-RESPONSE + X-PAYMENT-RESPONSE
+    const fallbackHdrRes = await handleWeb(
+      new Request(`https://w.test/premium/analyze?q=${FIXTURE_MINTS.solid}`, {
+        headers: { "PAYMENT-SIGNATURE": "   ", "X-PAYMENT": "dev-paid" },
+      }),
+      { sentinel: mkJ(), x402: { payTo: baseCfg.payTo, priceUsdc: 0.02, devMode: true } },
+    );
+    expect(fallbackHdrRes.status).toBe(200);
+    expect(fallbackHdrRes.headers.get("PAYMENT-RESPONSE")).toBeTruthy();
+    expect(fallbackHdrRes.headers.get("X-PAYMENT-RESPONSE")).toBe(fallbackHdrRes.headers.get("PAYMENT-RESPONSE"));
+
+    // Failed verification surfaces verificationError in 402 body while keeping PAYMENT-REQUIRED header pure
+    const rejRes = await handleWeb(
+      new Request(`https://w.test/premium/analyze?q=${FIXTURE_MINTS.solid}`, { headers: { "X-PAYMENT": "expired-sig" } }),
+      {
+        sentinel: mkJ(),
+        x402: {
+          payTo: baseCfg.payTo,
+          priceUsdc: 0.02,
+          facilitatorUrl: "https://facilitator.test",
+          fetchFn: (async () => new Response(JSON.stringify({ invalidReason: "payment_expired" }), { status: 400 })) as typeof fetch,
+        },
+      },
+    );
+    expect(rejRes.status).toBe(402);
+    const rejBody: any = await rejRes.json();
+    expect(rejBody.verificationError).toContain("payment_expired");
+    const pureReq = JSON.parse(atob(rejRes.headers.get("PAYMENT-REQUIRED")!));
+    expect(pureReq.verificationError).toBeUndefined();
+  });
+
+  it("cascades keyed CoinGecko Pro 429 and wrong-plan 400 through GeckoTerminal v2 before DexScreener, guards Jupiter SPL u64::MAX, and filters NaN RPC holder amounts", async () => {
+    const seen: string[] = [];
+    const keyedFallbackFetch = (async (u: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(u);
+      seen.push(url);
+      if (url.includes("pro-api.coingecko.com")) {
+        return new Response(JSON.stringify({ status: { error_code: 10011, error_message: "Demo API key cannot use pro-api" } }), { status: 400 });
+      }
+      if (url.includes("api.geckoterminal.com/api/v2")) {
+        return fixtureFetch(u, init);
+      }
+      return new Response("unexpected", { status: 500 });
+    }) as typeof fetch;
+
+    const cg = new CoinGeckoClient({ plan: "pro", apiKey: "WRONG_PLAN_KEY", fetchFn: keyedFallbackFetch, dexFallback: false });
+    const res = await cg.trendingPoolsMeta();
+    expect(res.dataSource).toBe("geckoterminal-v2");
+    expect(res.fallbackNotice).toContain("CoinGecko HTTP 400");
+    expect(res.pools.length).toBe(3);
+    expect(seen.some((u) => u.includes("api.geckoterminal.com/api/v2/networks/solana/trending_pools"))).toBe(true);
+
+    // Jupiter SPL u64::MAX guard: 9-decimal sub-micro-cent token ($1e-8) at $10,000 => 1e21 > u64::MAX => 0 network calls
+    let jupNetCalls = 0;
+    const jup = new JupiterClient({
+      fetchFn: (async () => {
+        jupNetCalls++;
+        return new Response("{}", { status: 200 });
+      }) as typeof fetch,
+    });
+    const u64Overflow = await jup.quoteSwapToUsdc(FIXTURE_MINTS.solid, 9, 1e-8, 10_000);
+    expect(u64Overflow.route).toBe(false);
+    expect(u64Overflow.error).toBe("invalid swap amount");
+    expect(jupNetCalls).toBe(0);
+
+    // SolanaRpc NaN holder amounts never poison top1Pct / top10Pct with NaN
+    const nanHolderRpc = new SolanaRpc(
+      "https://rpc.test",
+      (async (_u, init) => {
+        const req = JSON.parse(String(init?.body ?? "{}"));
+        if (req.method === "getAccountInfo") {
+          return new Response(JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: { value: { data: { parsed: { type: "mint", info: { decimals: 6, supply: "1000000", mintAuthority: null, freezeAuthority: null } } } } },
+          }), { status: 200 });
+        }
+        return new Response(JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          result: { value: [{ amount: "not_a_number" }, { amount: null }] },
+        }), { status: 200 });
+      }) as typeof fetch,
+    );
+    const mintInfo = await nanHolderRpc.getMintInfo("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
+    expect(mintInfo.exists).toBe(true);
+    expect(mintInfo.top1Pct).toBeNull();
+    expect(mintInfo.top10Pct).toBeNull();
+  });
+
+  it("serves Solana Actions /api/actions/price-check (GET + POST unsigned swap-gate Memo v2 tx) and enforces 64KB POST body limit (413)", async () => {
+    const opts = { sentinel: mkJ(), demoSentinel: mkJ(), x402: { payTo: "", priceUsdc: 0.02 } };
+    const feePayer = "BZzBzvG71psSKW9GHovEQvdhoF6hRNVJe6yWEyjYP1k3";
+
+    const getCard = await handleWeb(
+      new Request(`https://w.test/api/actions/price-check?q=${FIXTURE_MINTS.wash}&amountUsd=2500&demo=1`),
+      opts,
+    );
+    expect(getCard.status).toBe(200);
+    expect(getCard.headers.get("X-Action-Version")).toBe("2.1.3");
+    const cardBody: any = await getCard.json();
+    expect(cardBody.type).toBe("action");
+    expect(cardBody.title).toContain("[BLOCK]");
+    expect(cardBody.description).toContain("Data by CoinGecko API");
+
+    // Parameterized POST with {target} & {amountUsd} resolved from body.data
+    const expectedGate = await mkJ().checkSwapPrice(FIXTURE_MINTS.wash, 2500);
+    const postGate = await handleWeb(
+      new Request("https://w.test/api/actions/price-check?q={target}&amountUsd={amountUsd}&demo=1", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ account: feePayer, data: { target: FIXTURE_MINTS.wash, amountUsd: 2500 } }),
+      }),
+      opts,
+    );
+    expect(postGate.status).toBe(200);
+    expect(postGate.headers.get("X-Action-Version")).toBe("2.1.3");
+    const postBody: any = await postGate.json();
+    expect(postBody.type).toBe("transaction");
+    expect(postBody.priceCheck.verdict).toBe("BLOCK");
+    const decoded = deserializeSolanaLegacyTx(postBody.transaction);
+    expect(decoded.isUnsigned).toBe(true);
+    expect(decoded.accountKeys).toEqual([feePayer, MEMO_PROGRAM_ID]);
+    expect(decoded.instructions[0].dataUtf8).toBe(expectedGate.attestation.instruction.dataUtf8);
+
+    // 64KB POST body limit returns 413 on both /mcp and /api/actions/*
+    const huge = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping", pad: "x".repeat(70_000) });
+    const mcp413 = await handleWeb(new Request("https://w.test/mcp", { method: "POST", body: huge }), opts);
+    expect(mcp413.status).toBe(413);
+
+    const act413 = await handleWeb(
+      new Request("https://w.test/api/actions/attest?q=BONK", { method: "POST", body: huge }),
+      opts,
+    );
+    expect(act413.status).toBe(413);
+    expect(act413.headers.get("X-Action-Version")).toBe("2.1.3");
   });
 });

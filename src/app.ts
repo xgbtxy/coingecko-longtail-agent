@@ -4,14 +4,49 @@ import { isValidMegafilterSort, VALID_MEGAFILTER_SORTS } from "./coingecko.js";
 import { FIXTURE_MINTS } from "./fixtures.js";
 import { MEMO_PROGRAM_ID } from "./memo.js";
 import { buildUnsignedMemoTransaction, bytesEqual, decodeSolanaPubkey } from "./solana-tx.js";
-import { paymentRequiredResponse, settlementFailedResponse, settlePayment, SOLANA_MAINNET, verifyPaymentDetailed, type X402Config } from "./x402.js";
+import { normalizePriceUsdc, paymentRequiredResponse, settlementFailedResponse, settlePayment, SOLANA_MAINNET, verifyPaymentDetailed, type X402Config } from "./x402.js";
 
 export const VERSION = "0.5.0";
 
 const SUPPORTED_MCP_VERSIONS = new Set(["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]);
 const DEFAULT_MCP_VERSION = "2025-06-18";
 const MAX_QUERY_LEN = 128;
+const MAX_POST_BODY_BYTES = 65_536;
 const CTRL_CHARS = /[\x00-\x1f\x7f]/;
+
+async function readBodyWithLimit(req: Request, maxBytes = MAX_POST_BODY_BYTES): Promise<{ ok: true; text: string } | { ok: false }> {
+  const cl = req.headers.get("content-length");
+  if (cl !== null && Number.isFinite(Number(cl)) && Number(cl) > maxBytes) {
+    return { ok: false };
+  }
+  if (!req.body) return { ok: true, text: "" };
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {});
+          return { ok: false };
+        }
+        chunks.push(value);
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    merged.set(c, offset);
+    offset += c.byteLength;
+  }
+  return { ok: true, text: new TextDecoder().decode(merged) };
+}
 
 const READONLY_ANNOTATIONS = {
   readOnlyHint: true,
@@ -160,9 +195,9 @@ const TOOLS = [
 
 const CORS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type, Accept, Mcp-Session-Id, Mcp-Protocol-Version, X-PAYMENT, PAYMENT-SIGNATURE",
-  "Access-Control-Expose-Headers": "Mcp-Session-Id, PAYMENT-REQUIRED, PAYMENT-RESPONSE",
+  "Access-Control-Expose-Headers": "Mcp-Session-Id, PAYMENT-REQUIRED, PAYMENT-RESPONSE, X-PAYMENT-RESPONSE",
 };
 
 export const ACTIONS_CORS: Record<string, string> = {
@@ -266,7 +301,7 @@ function buildLlmsTxt(origin: string, payTo: string, priceUsdc: number): string 
     `- \`GET ${origin}/why-moved?q=<mint|query>\` — Focused "Why Did It Move?" attribution from CoinGecko hourly OHLCV candles, volume surge multiple, and recent swap wallet forensics with traceable citations.`,
     `- \`GET ${origin}/price-check?q=<mint|query>&amountUsd=1000\` — Pre-trade swap price-check gate comparing CoinGecko spot USD vs live Jupiter USDC execution quote (\`gapBps\`, \`priceImpactPct\`, \`SAFE | WARN | BLOCK\` verdict, \`citations[]\`, and Memo v2 attestation).`,
     `- \`GET ${origin}/compare?q=<mint1>,<mint2>[,<mint3>...]\` — Side-by-side comparison matrix for 2-5 Solana tokens ranked by structural safety and real executable USDC depth, returning \`recommendedPick\` and \`highestRiskWarning\`.`,
-    `- \`GET ${origin}/actions.json\` & \`GET/POST ${origin}/api/actions/attest?q=<mint>\` — Spec-compliant Solana Actions / Blinks v2 endpoints (\`X-Action-Version: 2.1.3\`) building unsigned Base64 Solana Legacy Memo v2 attestation transactions with zero server private keys.`,
+    `- \`GET ${origin}/actions.json\`, \`GET/POST ${origin}/api/actions/attest?q=<mint>\` & \`GET/POST ${origin}/api/actions/price-check?q=<mint>&amountUsd=2500\` — Spec-compliant Solana Actions / Blinks v2 endpoints (\`X-Action-Version: 2.1.3\`) building unsigned Base64 Solana Legacy Memo v2 attestation transactions with zero server private keys.`,
     `- \`GET ${origin}/premium/analyze?q=<mint|query>\` — Full due-diligence dossier (cross-pool routing, SPL mint/holder telemetry, analyst notes, Markdown report) gated via x402 v2 Solana USDC.`,
     `- \`POST ${origin}/mcp\` — Streamable HTTP MCP JSON-RPC 2.0 server (\`initialize\`, \`notifications/initialized\`, \`ping\`, \`tools/list\`, \`tools/call\`, \`resources/list\`, \`prompts/list\`).`,
     `- \`GET ${origin}/.well-known/x402\` — Machine-readable x402 v2 service & payment discovery metadata.`,
@@ -297,7 +332,7 @@ function buildLlmsTxt(origin: string, payTo: string, priceUsdc: number): string 
   ].join("\n");
 }
 
-const PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Solana Long-Tail Sentinel v${VERSION} - Data by CoinGecko API</title><style>
+const PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Zero-hallucination Solana due-diligence, Why-It-Moved OHLCV forensics, Pre-Trade Swap Price-Check Gate, Solana Actions/Blinks v2 &amp; x402 USDC MCP agent. Data by CoinGecko API."><meta property="og:title" content="Solana Long-Tail Sentinel v${VERSION} - Data by CoinGecko API"><meta property="og:description" content="8-Endpoint CoinGecko Analyst Pro Onchain discovery, 3-tier Jupiter USDC exit simulation, Pre-Trade Swap Gate, cited provenance &amp; unsigned Solana Actions/Blinks v2 Memo v2 transactions."><meta property="og:type" content="website"><meta name="twitter:card" content="summary"><title>Solana Long-Tail Sentinel v${VERSION} - Data by CoinGecko API</title><style>
 :root{color-scheme:dark;--bg:#070b10;--panel:#0e151f;--panel2:#131d2a;--line:#1e2d3f;--fg:#dce7f3;--muted:#88a0b8;--green:#2ee59d;--amber:#f5c542;--orange:#ff8c42;--red:#ff4d6d;--cyan:#4ea8de}
 *{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 15% 0%,#112031 0%,var(--bg) 55%);color:var(--fg);font:13.5px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace}
 header{padding:16px 22px;background:rgba(14,21,31,.92);border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px}
@@ -426,7 +461,7 @@ svg text{font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
   </div>
   <pre id="out" class="hidden">Click a One-Click Demo or /scan above to run the agent. Free tier returns risk + 3-tier Jupiter exit-liquidity simulation + Memo v2 attestation; /compare ranks 2-5 tokens side-by-side; /premium/analyze enforces Solana USDC x402.</pre>
 </main>
-<footer>Data by CoinGecko API - heuristic analysis, not financial advice. Read-only: the agent never holds keys. · <a href="https://glama.ai/mcp/connectors/io.github.xgbtxy/coingecko-longtail-agent" target="_blank" rel="noopener noreferrer" style="color:#7cc6f5">Glama MCP Connector</a></footer>
+<footer>Data by CoinGecko API - heuristic analysis, not financial advice. Read-only: the agent never holds keys. · <a href="https://glama.ai/mcp/connectors/io.github.xgbtxy/coingecko-longtail-agent" target="_blank" rel="noopener noreferrer" style="color:#7cc6f5">Glama MCP Connector</a> · <a href="https://www.x402scan.com/server/c5162bc1-30f4-453e-b328-d7b69f2c8319" target="_blank" rel="noopener noreferrer" style="color:#2ee59d">x402scan Verified</a></footer>
 <script>
 const out=document.getElementById('out'),vis=document.getElementById('visual'),q=document.getElementById('q'),demo=document.getElementById('demo'),dev=document.getElementById('dev'),statusPill=document.getElementById('statusPill');
 const tabVis=document.getElementById('tabVis'),tabRaw=document.getElementById('tabRaw');
@@ -786,10 +821,13 @@ function renderPriceCheckView(j){
   if(bWash)bWash.onclick=function(){demo.checked=true;q.value='${FIXTURE_MINTS.wash}';run('/price-check?q=${FIXTURE_MINTS.wash}&amountUsd=2500')};
 }
 
-async function runBlinkPreview(){
+async function runBlinkPreview(kind){
+  const mode=kind==='price-check'?'price-check':'attest';
   const target=(q.value.trim()||'${FIXTURE_MINTS.wash}').split(',')[0].trim();
   q.value=target;
-  const actPath=withDemo('/api/actions/attest?q='+encodeURIComponent(target));
+  const amt=(document.getElementById('amtUsd')&&document.getElementById('amtUsd').value.trim())||'2500';
+  const baseAct=mode==='price-check'?'/api/actions/price-check?q='+encodeURIComponent(target)+'&amountUsd='+encodeURIComponent(amt):'/api/actions/attest?q='+encodeURIComponent(target);
+  const actPath=withDemo(baseAct);
   statusPill.textContent='Fetching /actions.json + '+actPath+' ...';
   try{
     const rs=await Promise.all([fetch('/actions.json'),fetch(actPath)]);
@@ -802,6 +840,7 @@ async function runBlinkPreview(){
     out.textContent='GET /actions.json -> HTTP '+rs[0].status+'\\n'+JSON.stringify(rulesJson,null,2)+'\\n\\nGET '+actPath+' -> HTTP '+rs[1].status+'\\n'+JSON.stringify(actJson,null,2);
     statusPill.textContent='Actions v'+hdrVer+' Ready · Data by CoinGecko API';
     let h='<div class="card" style="border-color:rgba(46,229,157,.55)"><h2><span>Solana Actions &amp; Blinks v2 Inspector (Zero Server Private Keys)</span><span class="badge attr">Data by CoinGecko API</span></h2>';
+    h+='<div class="row" style="margin-bottom:10px"><button type="button" id="blinkModeAttest" class="'+(mode==='attest'?'btn-cta':'')+'">Action 1: Risk Audit Proof (/api/actions/attest)</button><button type="button" id="blinkModeGate" class="'+(mode==='price-check'?'btn-warn':'')+'">Action 2: Swap-Gate Proof (/api/actions/price-check)</button></div>';
     h+='<div style="display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap;margin-bottom:12px"><img src="/icon.svg" alt="Sentinel Action Icon" width="76" height="76" style="border-radius:10px;border:1px solid #25384d;background:#080d14"><div style="flex:1;min-width:240px"><div style="font-size:15px;font-weight:700;color:#2ee59d;margin-bottom:4px">'+esc(actJson.title||'Solana Action')+'</div><div style="color:#dce7f3;font-size:12.5px;margin-bottom:8px">'+esc(actJson.description||actJson.message||'')+'</div><div style="display:flex;gap:8px;flex-wrap:wrap"><span class="badge badge-green">X-Action-Version: '+esc(hdrVer)+'</span><span class="badge">Chain: '+esc(hdrChain)+'</span></div></div></div>';
     h+='<div class="kpis" style="margin-bottom:12px"><div class="kpi"><div class="k">Root Discovery</div><div class="v" style="font-size:12px"><a href="/actions.json" target="_blank" style="color:#7cc6f5">/actions.json</a> ('+((rulesJson.rules||[]).length)+' rules)</div></div><div class="kpi"><div class="k">Action Endpoint</div><div class="v" style="font-size:11.5px"><code>'+esc(actPath)+'</code></div></div><div class="kpi"><div class="k">dial.to Blink Unfurl</div><div class="v" style="font-size:12px"><a href="'+esc(dialUrl)+'" target="_blank" rel="noopener noreferrer" style="color:#2ee59d">Open in dial.to</a></div></div></div>';
     h+='<div style="margin-bottom:10px"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px"><span style="font-size:12px;color:#88a0b8">Shareable Blink URL (dial.to)</span><button type="button" data-copy="'+esc(dialUrl)+'">Copy Blink URL</button></div><div class="codebox">'+esc(dialUrl)+'</div></div>';
@@ -810,6 +849,9 @@ async function runBlinkPreview(){
     h+='<div id="blinkTxOut" style="font-size:12px;color:#88a0b8">Click <b>Build Unsigned Memo v2 Tx</b> to POST <code>{ account }</code> and inspect the serialized Base64 Solana Legacy Transaction.</div></div>';
     h+='<div><div style="font-size:12px;color:#88a0b8;margin-bottom:4px">GET /actions.json + ActionGetResponse Payload</div><div class="codebox">'+esc(JSON.stringify({actionsJson:rulesJson,actionGet:actJson},null,2))+'</div></div></div>'+renderMcpCard();
     vis.innerHTML=h;bindCopyButtons(vis);
+    const bAtt=document.getElementById('blinkModeAttest'),bGate=document.getElementById('blinkModeGate');
+    if(bAtt)bAtt.onclick=function(){runBlinkPreview('attest')};
+    if(bGate)bGate.onclick=function(){runBlinkPreview('price-check')};
     const txBtn=document.getElementById('btnBuildUnsignedTx'),txBox=document.getElementById('blinkTxOut'),acctIn=document.getElementById('blinkAcct');
     if(txBtn)txBtn.onclick=async function(){
       txBox.textContent='Serializing unsigned Solana Legacy Memo v2 transaction...';
@@ -1025,15 +1067,24 @@ export async function handleWeb(req: Request, o: ServerOpts): Promise<Response> 
                   },
                 ],
               },
+              {
+                type: "transaction",
+                label: "Anchor $2,500 Swap-Gate Proof",
+                href: `${u.origin}/api/actions/price-check?q=${encodeURIComponent(d.mint)}&amountUsd=2500${demoSuffix}`,
+              },
             ],
           },
         });
       }
 
       if (req.method === "POST") {
+        const bodyRead = await readBodyWithLimit(req);
+        if (!bodyRead.ok) {
+          return actionsJson(413, { message: "Action POST body exceeds 64KB limit" });
+        }
         let body: Record<string, unknown>;
         try {
-          const parsed = JSON.parse(await req.text());
+          const parsed = JSON.parse(bodyRead.text);
           if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
             return actionsJson(400, { message: "Invalid Action POST JSON payload" });
           }
@@ -1102,8 +1153,199 @@ export async function handleWeb(req: Request, o: ServerOpts): Promise<Response> 
 
       return actionsJson(405, { message: "Method not allowed" }, { allow: "GET, POST, OPTIONS" });
     }
+    if (
+      u.pathname === "/api/actions/price-check"
+      || u.pathname.startsWith("/api/actions/price-check/")
+    ) {
+      let pathTail = "";
+      try {
+        pathTail = u.pathname.startsWith("/api/actions/price-check/")
+          ? decodeURIComponent(u.pathname.slice("/api/actions/price-check/".length))
+          : "";
+      } catch {
+        return actionsJson(400, { message: "Invalid URL encoding in target path" });
+      }
+      const normalizeActionParam = (v: unknown, placeholder: string): string | undefined => {
+        if (typeof v === "number" && Number.isFinite(v)) return String(v);
+        if (typeof v !== "string") return undefined;
+        const trimmed = v.trim();
+        return !trimmed || trimmed === placeholder ? undefined : trimmed;
+      };
+      const demoSuffix = isDemo ? "&demo=1" : "";
+
+      if (req.method === "GET") {
+        const rawQ = normalizeActionParam(u.searchParams.get("q"), "{target}") ?? normalizeActionParam(pathTail, "{target}");
+        if (!rawQ) {
+          return actionsJson(200, {
+            type: "action",
+            icon: `${u.origin}/icon.svg`,
+            title: `Solana Long-Tail Sentinel v${VERSION} — Pre-Trade Swap Price-Check Gate`,
+            description: `Compare CoinGecko Onchain spot USD against a live read-only Jupiter USDC swap quote (SAFE <= 150 bps / WARN 150-500 bps / BLOCK > 500 bps or honeypot) and anchor the SHA-256 gate verdict on-chain via Solana Memo v2. ${ATTRIBUTION}.`,
+            label: "Gate Swap & Anchor Proof",
+            links: {
+              actions: [
+                {
+                  type: "transaction",
+                  label: "Gate Swap & Anchor Proof",
+                  href: `${u.origin}/api/actions/price-check?q={target}&amountUsd={amountUsd}${demoSuffix}`,
+                  parameters: [
+                    {
+                      name: "target",
+                      label: "Solana SPL mint address or token symbol",
+                      required: true,
+                      type: "text",
+                    },
+                    {
+                      name: "amountUsd",
+                      label: "Swap notional in USD (50..100000, e.g. 2500)",
+                      required: false,
+                      type: "number",
+                    },
+                  ],
+                },
+              ],
+            },
+          });
+        }
+        const qCheck = validateTarget(rawQ);
+        if (!qCheck.ok) return actionsJson(400, { message: qCheck.error });
+        const rawAmt = normalizeActionParam(u.searchParams.get("amountUsd"), "{amountUsd}");
+        let amountUsd = 2500;
+        if (rawAmt !== undefined) {
+          const n = Number(rawAmt);
+          if (!Number.isFinite(n) || n <= 0) {
+            return actionsJson(400, { message: "amountUsd must be a positive number" });
+          }
+          amountUsd = clampPriceCheckAmount(n);
+        }
+        const report = await sentinel.checkSwapPrice(qCheck.value, amountUsd);
+        const gapStr = report.gapBps !== null ? `${report.gapBps} bps` : "NO ROUTE";
+        return actionsJson(200, {
+          type: "action",
+          icon: `${u.origin}/icon.svg`,
+          title: `Swap Gate ($${report.amountUsd.toLocaleString("en-US")}): ${report.name ?? report.mint.slice(0, 12)} [${report.verdict}]`,
+          description: `Verdict: ${report.verdict} · Spot-vs-Jupiter Gap: ${gapStr} · Structural Risk: ${report.level ?? "UNKNOWN"} (${report.riskScore ?? "n/a"}/100) · ${report.citations.length} grounded citations · SHA-256: ${report.attestation.decisionDigest.slice(0, 16)}... (${ATTRIBUTION})`,
+          label: `Anchor ${report.verdict} Gate Proof`,
+          links: {
+            actions: [
+              {
+                type: "transaction",
+                label: `Anchor $${report.amountUsd.toLocaleString("en-US")} ${report.verdict} Proof`,
+                href: `${u.origin}/api/actions/price-check?q=${encodeURIComponent(report.mint)}&amountUsd=${report.amountUsd}${demoSuffix}`,
+              },
+              {
+                type: "transaction",
+                label: "Check Custom Swap Size (USD)",
+                href: `${u.origin}/api/actions/price-check?q=${encodeURIComponent(report.mint)}&amountUsd={amountUsd}${demoSuffix}`,
+                parameters: [
+                  {
+                    name: "amountUsd",
+                    label: "Enter USD trade size (50..100000)",
+                    required: true,
+                    type: "number",
+                  },
+                ],
+              },
+            ],
+          },
+        });
+      }
+
+      if (req.method === "POST") {
+        const bodyRead = await readBodyWithLimit(req);
+        if (!bodyRead.ok) {
+          return actionsJson(413, { message: "Action POST body exceeds 64KB limit" });
+        }
+        let body: Record<string, unknown>;
+        try {
+          const parsed = JSON.parse(bodyRead.text);
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+            return actionsJson(400, { message: "Invalid Action POST JSON payload" });
+          }
+          body = parsed as Record<string, unknown>;
+        } catch {
+          return actionsJson(400, { message: "Malformed JSON body in Action POST request" });
+        }
+
+        const account = typeof body.account === "string" ? body.account.trim() : "";
+        if (!account) {
+          return actionsJson(400, { message: "Missing required Solana wallet 'account' public key" });
+        }
+        let payerBytes: Uint8Array;
+        try {
+          payerBytes = decodeSolanaPubkey(account);
+        } catch (err) {
+          return actionsJson(400, {
+            message: err instanceof Error ? err.message : "Invalid Solana Base58 32-byte public key",
+          });
+        }
+        if (bytesEqual(payerBytes, decodeSolanaPubkey(MEMO_PROGRAM_ID))) {
+          return actionsJson(400, { message: "account feePayer cannot be the Memo v2 program address" });
+        }
+
+        const dataObj = body.data && typeof body.data === "object" && !Array.isArray(body.data)
+          ? (body.data as Record<string, unknown>)
+          : {};
+        const rawQ =
+          normalizeActionParam(u.searchParams.get("q"), "{target}")
+          ?? normalizeActionParam(pathTail, "{target}")
+          ?? normalizeActionParam(dataObj.target, "{target}")
+          ?? "";
+        if (!rawQ) {
+          return actionsJson(400, { message: "Target Solana token query (q) is required" });
+        }
+        const qCheck = validateTarget(rawQ);
+        if (!qCheck.ok) return actionsJson(400, { message: qCheck.error });
+
+        const rawAmt =
+          normalizeActionParam(u.searchParams.get("amountUsd"), "{amountUsd}")
+          ?? normalizeActionParam(dataObj.amountUsd, "{amountUsd}");
+        let amountUsd: number | undefined;
+        if (rawAmt !== undefined) {
+          const n = Number(rawAmt);
+          if (!Number.isFinite(n) || n <= 0) {
+            return actionsJson(400, { message: "amountUsd must be a positive number" });
+          }
+          amountUsd = clampPriceCheckAmount(n);
+        }
+
+        const [report, bh] = await Promise.all([
+          sentinel.checkSwapPrice(qCheck.value, amountUsd),
+          sentinel.getLatestBlockhash(),
+        ]);
+        const att = report.attestation;
+        const transaction = buildUnsignedMemoTransaction({
+          feePayer: account,
+          recentBlockhash: bh.blockhash,
+          memoUtf8: att.instruction.dataUtf8,
+        });
+        return actionsJson(200, {
+          type: "transaction",
+          transaction,
+          message: `Unsigned Solana Memo v2 swap-gate proof ready for ${report.name ?? report.mint} [$${report.amountUsd.toLocaleString("en-US")} -> ${report.verdict}, gap ${report.gapBps !== null ? report.gapBps + " bps" : "no route"}, ${report.citations.length} citations, sha256 ${att.decisionDigest.slice(0, 16)}...]. (${ATTRIBUTION})`,
+          priceCheck: {
+            mint: report.mint,
+            verdict: report.verdict,
+            amountUsd: report.amountUsd,
+            coingeckoSpotUsd: report.coingeckoSpotUsd,
+            jupiterExecUsd: report.jupiterExecUsd,
+            gapBps: report.gapBps,
+            citationsCount: report.citations.length,
+            decisionDigest: att.decisionDigest,
+            memoUtf8: att.instruction.dataUtf8,
+            programId: att.instruction.programId,
+            recentBlockhash: bh.blockhash,
+            lastValidBlockHeight: bh.lastValidBlockHeight,
+          },
+        });
+      }
+
+      return actionsJson(405, { message: "Method not allowed" }, { allow: "GET, POST, OPTIONS" });
+    }
+    const effPriceUsdc = normalizePriceUsdc(o.x402.priceUsdc);
+    const effPayTo = (o.x402.payTo ?? "").trim();
     if (req.method === "GET" && u.pathname === "/llms.txt") {
-      return new Response(buildLlmsTxt(u.origin, o.x402.payTo, o.x402.priceUsdc), {
+      return new Response(buildLlmsTxt(u.origin, effPayTo, effPriceUsdc), {
         status: 200,
         headers: { "content-type": "text/plain; charset=utf-8", ...CORS },
       });
@@ -1131,6 +1373,10 @@ export async function handleWeb(req: Request, o: ServerOpts): Promise<Response> 
           "/api/actions/attest": {
             get: { summary: "Solana Actions v2 metadata card for anchoring Memo v2 risk proof", security: [], parameters: [q("q", "Solana token mint or query"), q("demo", "1 = offline fixtures")], responses: ok },
             post: { summary: "Build unsigned serialized Base64 Solana Legacy Transaction with Memo v2 SHA-256 attestation", security: [], parameters: [{ ...q("q", "Solana token mint or query"), required: true }, q("demo", "1 = offline fixtures")], requestBody: { content: { "application/json": { schema: { type: "object", properties: { account: { type: "string" } }, required: ["account"] } } } }, responses: ok },
+          },
+          "/api/actions/price-check": {
+            get: { summary: "Solana Actions v2 metadata card for Pre-Trade Swap Price-Check Gate Memo v2 proof", security: [], parameters: [q("q", "Solana token mint or query"), q("amountUsd", "Swap notional USD (50..100000)"), q("demo", "1 = offline fixtures")], responses: ok },
+            post: { summary: "Build unsigned serialized Base64 Solana Legacy Transaction anchoring Pre-Trade Swap Gate verdict (SAFE/WARN/BLOCK)", security: [], parameters: [{ ...q("q", "Solana token mint or query"), required: true }, q("amountUsd", "Swap notional USD (50..100000)"), q("demo", "1 = offline fixtures")], requestBody: { content: { "application/json": { schema: { type: "object", properties: { account: { type: "string" } }, required: ["account"] } } } }, responses: ok },
           },
           "/compare": {
             get: {
@@ -1187,7 +1433,7 @@ export async function handleWeb(req: Request, o: ServerOpts): Promise<Response> 
           "/premium/analyze": {
             get: {
               summary: "Premium analysis, paid via x402 v2 (USDC on Solana)",
-              "x-payment-info": { price: { mode: "fixed", currency: "USD", amount: o.x402.priceUsdc.toFixed(6) }, protocols: [{ x402: {} }] },
+              "x-payment-info": { price: { mode: "fixed", currency: "USD", amount: effPriceUsdc.toFixed(6) }, protocols: [{ x402: {} }] },
               parameters: [{ ...q("q", "Solana token mint or query"), required: true }, q("demo", "1 = offline fixtures")],
               responses: {
                 "200": {
@@ -1229,11 +1475,11 @@ export async function handleWeb(req: Request, o: ServerOpts): Promise<Response> 
         attribution: ATTRIBUTION,
         network: SOLANA_MAINNET,
         asset: SOLANA_USDC_MINT,
-        payTo: o.x402.payTo || null,
-        priceUsdc: String(o.x402.priceUsdc),
+        payTo: effPayTo || null,
+        priceUsdc: String(effPriceUsdc),
         mcpEndpoint: "/mcp",
         mcpUrl: `${u.origin}/mcp`,
-        facilitator: (o.x402.facilitatorUrl || "https://x402.org/facilitator").replace(/\/$/, ""),
+        facilitator: (o.x402.facilitatorUrl || "https://x402.org/facilitator").trim().replace(/\/$/, ""),
         resources: [`${u.origin}/premium/analyze`],
         endpoints: {
           freeScan: "/scan",
@@ -1244,6 +1490,7 @@ export async function handleWeb(req: Request, o: ServerOpts): Promise<Response> 
           freeCompare: "/compare?q=<mint1>,<mint2>",
           solanaActionsManifest: "/actions.json",
           solanaActionAttest: "/api/actions/attest?q=<mint>",
+          solanaActionPriceCheck: "/api/actions/price-check?q=<mint>&amountUsd=2500",
           premiumDossier: "/premium/analyze?q=<mint>",
           mcp: "/mcp",
           openapi: "/openapi.json",
@@ -1334,25 +1581,33 @@ export async function handleWeb(req: Request, o: ServerOpts): Promise<Response> 
     }
     if (u.pathname === "/premium/analyze") {
       if (req.method !== "GET") return methodNotAllowed("GET, OPTIONS");
-      const cfg: X402Config = { ...o.x402, resource: u.toString() };
-      const hdr = req.headers.get("payment-signature") ?? req.headers.get("x-payment") ?? undefined;
+      const cfg: X402Config = { ...o.x402, payTo: effPayTo, priceUsdc: effPriceUsdc, resource: u.toString() };
+      const sigHdr = req.headers.get("payment-signature")?.trim();
+      const legacyHdr = req.headers.get("x-payment")?.trim();
+      const hdr = sigHdr || legacyHdr || undefined;
       if (!hdr) {
         if (!cfg.payTo) return json(503, { error: "premium paywall not configured (X402_PAY_TO)", attribution: ATTRIBUTION });
         return paymentRequiredResponse(cfg, CORS);
       }
       const qCheck = validateTarget(u.searchParams.get("q"));
       if (!qCheck.ok) return json(400, { error: qCheck.error, attribution: ATTRIBUTION });
+      if (!cfg.payTo) {
+        return json(503, { error: "premium paywall not configured (X402_PAY_TO)", attribution: ATTRIBUTION });
+      }
       const verified = await verifyPaymentDetailed(hdr, cfg);
       if (!verified.ok) {
         if (!cfg.payTo) return json(503, { error: "premium paywall not configured (X402_PAY_TO)", attribution: ATTRIBUTION });
-        return paymentRequiredResponse(cfg, CORS);
+        return paymentRequiredResponse(cfg, CORS, verified.error);
       }
       const dossier = await sentinel.analyze(qCheck.value, "premium");
       const settled = await settlePayment(hdr, cfg);
       if (!settled.ok) {
         return settlementFailedResponse(cfg, settled.error, CORS);
       }
-      return json(200, dossier, { "PAYMENT-RESPONSE": settled.headerValue });
+      return json(200, dossier, {
+        "PAYMENT-RESPONSE": settled.headerValue,
+        "X-PAYMENT-RESPONSE": settled.headerValue,
+      });
     }
     if (u.pathname === "/mcp") {
       if (req.method !== "POST") {
@@ -1361,7 +1616,11 @@ export async function handleWeb(req: Request, o: ServerOpts): Promise<Response> 
           headers: { "content-type": "application/json", allow: "POST, OPTIONS", ...CORS },
         });
       }
-      const rawBody = await req.text();
+      const bodyRead = await readBodyWithLimit(req);
+      if (!bodyRead.ok) {
+        return json(413, { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Request body exceeds 64KB limit" } });
+      }
+      const rawBody = bodyRead.text;
       /* eslint-disable @typescript-eslint/no-explicit-any */
       let m: Record<string, any>;
       try {
@@ -1389,6 +1648,8 @@ export async function handleWeb(req: Request, o: ServerOpts): Promise<Response> 
           protocolVersion,
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: "coingecko-longtail-agent", title: "Solana Long-Tail Sentinel", version: VERSION },
+          instructions:
+            "Read-only Solana long-tail due-diligence, Why-It-Moved OHLCV forensics, and Pre-Trade Swap Price-Check Gate powered by CoinGecko Onchain API, Solana JSON-RPC, and Jupiter USDC quotes. Always preserve 'Data by CoinGecko API' attribution and grounded citations[].",
         });
       }
       if (m.method === "ping") return reply({});
