@@ -19,11 +19,18 @@ export function classifyPingPongWash(tf: TradeForensics | null | undefined): "hi
     return null;
   }
   // Large live trade window (>40 swaps, e.g. CoinGecko 300-swap tape):
-  // Require high round-trip wallet share + dominant round-trip volume + non-directional symmetric churn.
+  // Require finite volume/net-flow metrics (never coerce missing fields to 0) + symmetric churn dominance.
+  const hasPpVol = typeof tf.pingPongVolumeSharePct === "number" && Number.isFinite(tf.pingPongVolumeSharePct);
+  if (!hasPpVol) return null;
   const walletRatio = tf.uniqueWallets > 0 ? tf.pingPongWallets / tf.uniqueWallets : 0;
-  const ppVolPct = tf.pingPongVolumeSharePct ?? 0;
-  const netRatio = tf.netFlowRatio ?? 0;
-  if ((walletRatio >= 0.45 && ppVolPct >= 65 && netRatio <= 0.25) || (walletRatio >= 0.6 && ppVolPct >= 75)) {
+  const ppVolPct = tf.pingPongVolumeSharePct!;
+  if (walletRatio >= 0.6 && ppVolPct >= 75) {
+    return "high";
+  }
+  const hasNetRatio = typeof tf.netFlowRatio === "number" && Number.isFinite(tf.netFlowRatio);
+  if (!hasNetRatio) return null;
+  const netRatio = tf.netFlowRatio!;
+  if (walletRatio >= 0.45 && ppVolPct >= 65 && netRatio <= 0.25) {
     return "high";
   }
   if (walletRatio >= 0.35 && ppVolPct >= 55 && netRatio <= 0.3) {

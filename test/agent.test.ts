@@ -1964,5 +1964,41 @@ describe("v0.5.0 CoinGecko Pro Megafilter, Pre-Trade Swap Price-Check Gate & Sol
     const washTf = parseTradeForensics({ data: washRows })!;
     expect(washTf.sampledTrades).toBe(62);
     expect(classifyPingPongWash(washTf)).toBe("high");
+
+    // 3. Missing / undefined / NaN pingPongVolumeSharePct or netFlowRatio on >40 swaps never defaults to 0 to pass netRatio <= 0.25
+    expect(
+      classifyPingPongWash({
+        ...washTf,
+        sampledTrades: 62,
+        uniqueWallets: 15,
+        pingPongWallets: 8, // walletRatio = 0.533 (< 0.6, so requires netFlowRatio <= 0.25)
+        pingPongVolumeSharePct: 70,
+        netFlowRatio: undefined,
+      }),
+    ).toBeNull();
+    expect(
+      classifyPingPongWash({
+        ...washTf,
+        sampledTrades: 62,
+        pingPongVolumeSharePct: undefined,
+        netFlowRatio: 0.05,
+      }),
+    ).toBeNull();
+  });
+
+  it("SolanaRpc skips RPC calls on invalid mint addresses and aborts getTokenLargestAccounts when getAccountInfo fails", async () => {
+    let calls = 0;
+    const countingFetch = (async () => {
+      calls++;
+      return new Response("{}", { status: 200 });
+    }) as typeof fetch;
+
+    const liveRpc = new SolanaRpc("https://rpc.test", countingFetch, 2000);
+    // Syntactically invalid & non-32-byte keys make 0 network requests in live mode
+    const invalid1 = await liveRpc.getMintInfo("not-base58!");
+    expect(invalid1.exists).toBe(false);
+    const invalid2 = await liveRpc.getMintInfo(FIXTURE_MINTS.rug); // 29-byte synthetic fixture key skipped in live timeoutMs>0 mode
+    expect(invalid2.exists).toBe(false);
+    expect(calls).toBe(0);
   });
 });

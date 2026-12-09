@@ -1,6 +1,6 @@
 import type { MintInfo } from "./types.js";
 import type { FetchFn } from "./coingecko.js";
-import { decodeSolanaPubkey } from "./solana-tx.js";
+import { decodeSolanaPubkey, isValidSolanaPubkey } from "./solana-tx.js";
 
 const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 export const DEFAULT_SOLANA_RPC_ENDPOINTS = [
@@ -36,10 +36,19 @@ export class SolanaRpc {
     this.f = fetchFn ?? ((i, n) => fetch(i, n));
     this.timeoutMs = timeoutMs ?? (fetchFn ? 0 : 6000);
   }
-  private async callEndpoint(endpoint: string, method: string, params: unknown[], overrideTimeoutMs?: number): Promise<any> {
+  private async callEndpoint(
+    endpoint: string,
+    method: string,
+    params: unknown[],
+    overrideTimeoutMs?: number,
+    externalSignal?: AbortSignal,
+  ): Promise<any> {
+    if (externalSignal?.aborted) throw new Error("Solana RPC aborted");
     const effTimeout = overrideTimeoutMs ?? this.timeoutMs;
-    const ctl = effTimeout ? new AbortController() : null;
-    const timer = ctl ? setTimeout(() => ctl.abort(), effTimeout) : null;
+    const ctl = effTimeout || externalSignal ? new AbortController() : null;
+    const onAbort = () => ctl?.abort();
+    if (externalSignal && ctl) externalSignal.addEventListener("abort", onAbort, { once: true });
+    const timer = ctl && effTimeout ? setTimeout(() => ctl.abort(), effTimeout) : null;
     try {
       const res = await this.f(endpoint, {
         method: "POST", headers: { "content-type": "application/json" },
@@ -52,24 +61,32 @@ export class SolanaRpc {
       return j.result;
     } finally {
       if (timer) clearTimeout(timer);
+      if (externalSignal) externalSignal.removeEventListener("abort", onAbort);
     }
   }
-  private async call(method: string, params: unknown[], overrideTimeoutMs?: number): Promise<any> {
+  private async call(
+    method: string,
+    params: unknown[],
+    overrideTimeoutMs?: number,
+    externalSignal?: AbortSignal,
+  ): Promise<any> {
     let lastErr: unknown;
     for (const endpoint of this.urls) {
+      if (externalSignal?.aborted) break;
       try {
-        return await this.callEndpoint(endpoint, method, params, overrideTimeoutMs);
+        return await this.callEndpoint(endpoint, method, params, overrideTimeoutMs, externalSignal);
       } catch (e) {
         lastErr = e;
       }
     }
     throw lastErr instanceof Error ? lastErr : new Error(String(lastErr ?? "Solana RPC failed"));
   }
-  private async fetchLargestAccountsBestEffort(mint: string): Promise<number[] | null> {
+  private async fetchLargestAccountsBestEffort(mint: string, signal?: AbortSignal): Promise<number[] | null> {
     try {
-      // Cap best-effort holder scan timeout in live mode so public RPC 403/429s never stall /analyze by 4+ seconds
+      // In live mode (timeoutMs > 0), skip non-32-byte keys immediately and cap best-effort holder scan timeout
+      if (this.timeoutMs > 0 && !isValidSolanaPubkey(mint)) return null;
       const fastTimeout = this.timeoutMs > 0 ? Math.min(this.timeoutMs, 1400) : undefined;
-      const big = await this.call("getTokenLargestAccounts", [mint], fastTimeout);
+      const big = await this.call("getTokenLargestAccounts", [mint], fastTimeout, signal);
       return (big?.value ?? []).map((v: any) => Number(v.amount));
     } catch {
       return null;
@@ -77,17 +94,30 @@ export class SolanaRpc {
   }
   async getMintInfo(mint: string): Promise<MintInfo> {
     const empty: MintInfo = { mint, exists: false, decimals: null, supply: null, mintAuthority: null, freezeAuthority: null, top1Pct: null, top10Pct: null };
-    const [acc, amts] = await Promise.all([
-      this.call("getAccountInfo", [mint, { encoding: "jsonParsed" }]),
-      this.fetchLargestAccountsBestEffort(mint),
-    ]);
+    if (!isSolanaAddress(mint)) return empty;
+    if (this.timeoutMs > 0 && !isValidSolanaPubkey(mint)) return empty;
+    const largestAbort = new AbortController();
+    const largestPromise = this.fetchLargestAccountsBestEffort(mint, largestAbort.signal);
+    let acc: any;
+    try {
+      acc = await this.call("getAccountInfo", [mint, { encoding: "jsonParsed" }]);
+    } catch (e) {
+      largestAbort.abort();
+      await largestPromise;
+      throw e;
+    }
     const info = acc?.value?.data?.parsed?.info;
-    if (!info || acc.value.data.parsed.type !== "mint") return empty;
+    if (!info || acc.value.data.parsed.type !== "mint") {
+      largestAbort.abort();
+      await largestPromise;
+      return empty;
+    }
     const out: MintInfo = {
       mint, exists: true, decimals: info.decimals ?? null, supply: info.supply ?? null,
       mintAuthority: info.mintAuthority ?? null, freezeAuthority: info.freezeAuthority ?? null,
       top1Pct: null, top10Pct: null,
     };
+    const amts = await largestPromise;
     const total = Number(info.supply);
     if (amts && amts.length && total > 0) {
       out.top1Pct = (amts[0] / total) * 100;
