@@ -4,7 +4,7 @@
   "compatibility_date": "2025-06-01",
   "compatibility_flags": ["nodejs_compat"],
   "vars": {
-    "COINGECKO_PLAN": "demo",
+    "COINGECKO_PLAN": "pro",
     "SOLANA_RPC_URL": "https://solana-rpc.publicnode.com",
     "X402_PAY_TO": "BZzBzvG71psSKW9GHovEQvdhoF6hRNVJe6yWEyjYP1k3",
     "X402_PRICE_USDC": "0.02",

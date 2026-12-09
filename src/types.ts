@@ -101,6 +101,8 @@ export interface TradeForensics {
   sellVolumeUsd: number;
   netOrderFlowUsd: number;
   pingPongWallets: number;
+  pingPongVolumeSharePct?: number | null;
+  netFlowRatio?: number | null;
   topWalletAddress: string | null;
   topWalletVolumeSharePct: number | null;
   anomalousTrades: number;

@@ -26,6 +26,11 @@ export const CANONICAL_SOLANA_MINTS: Record<string, string> = {
   pengu: "2zMMhcVQEXDtdE4vsFS7S7D5oUodfJHE8vd1gnBouauv",
   fartcoin: "9BB6NFEcjBCtnNLFko2FqVQBq8HHM13kCyYcdQbgpump",
   trump: "6p6xgHyF7AeE6TZkSmFsko444wqoP15icUSqi2jfGiPN",
+  zec: "A7bdiYdS5GjqGFtxf17ppRHtDKPkkRqbKtR27dxvQXaS",
+  zcash: "A7bdiYdS5GjqGFtxf17ppRHtDKPkkRqbKtR27dxvQXaS",
+  weth: "7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs",
+  wbtc: "3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh",
+  cbbtc: "cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij",
 };
 
 /** Fallback SPL mint decimals when public Solana RPC is temporarily rate-limited. */

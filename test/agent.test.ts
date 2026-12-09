@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { CoinGeckoClient, normalizeHoneypot, parseOhlcvCandles, parsePool, parseTokenIntel, parseTradeForensics } from "../src/coingecko.js";
 import { SolanaRpc, isSolanaAddress } from "../src/solana.js";
 import { Sentinel, synthesizeWhyItMoved } from "../src/agent.js";
-import { scoreRisk } from "../src/risk.js";
+import { scoreRisk, classifyPingPongWash } from "../src/risk.js";
 import { fixtureFetch, FIXTURE_BLOCKHASH, FIXTURE_MINTS } from "../src/fixtures.js";
 import {
   base64ToUint8,
@@ -496,6 +496,8 @@ describe("v0.3.2 compare matrix, /compare route, /llms.txt, and x402scan openapi
     const opts = { sentinel: mk(), x402: { payTo: "BZzBzvG71psSKW9GHovEQvdhoF6hRNVJe6yWEyjYP1k3", priceUsdc: 0.02 } };
     const oa: any = await (await handleWeb(new Request("https://w.test/openapi.json"), opts)).json();
     expect(oa.info.version).toBe("0.5.0");
+    expect(oa.info["x-guidance"]).toContain("/premium/analyze");
+    expect(oa.info["x-guidance"]).toContain("/mcp");
     expect(oa.paths["/why-moved"].get.security).toEqual([]);
     expect(oa.paths["/price-check"].get.security).toEqual([]);
     expect(oa.paths["/actions.json"].get.security).toEqual([]);
@@ -507,6 +509,9 @@ describe("v0.3.2 compare matrix, /compare route, /llms.txt, and x402scan openapi
 
     const wk: any = await (await handleWeb(new Request("https://w.test/.well-known/x402"), opts)).json();
     expect(wk.version).toBe("0.5.0");
+    expect(wk.mcpEndpoint).toBe("/mcp");
+    expect(wk.mcpUrl).toBe("https://w.test/mcp");
+    expect(wk.facilitator).toBe("https://x402.org/facilitator");
     expect(wk.endpoints.freeWhyMoved).toContain("/why-moved");
     expect(wk.endpoints.freePriceCheck).toContain("/price-check");
     expect(wk.endpoints.solanaActionsManifest).toBe("/actions.json");
@@ -1796,5 +1801,168 @@ describe("v0.5.0 CoinGecko Pro Megafilter, Pre-Trade Swap Price-Check Gate & Sol
     const mutatedReadonlyCount = base64ToUint8(validB64);
     mutatedReadonlyCount[67] = 5; // numRequiredSignatures(1) + numReadonlyUnsignedAccounts(5) = 6 > accountKeys(2)
     expect(() => deserializeSolanaLegacyTx(uint8ToBase64(mutatedReadonlyCount))).toThrow(/Account key count/);
+  });
+
+  it("resolves canonical tickers (JUP, SOL, ZEC) in 1 hop instead of prefix/LP collisions (JupUSD, SOL-USDC) and prioritizes exact base-symbol matches", async () => {
+    const JUP_CANON = "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN";
+    const JUPUSD_MINT = "JuprjznTrTSp2UFa3ZBUFgwdAmtZCq4MQCwysN55USD";
+    const KMNO_MINT = "KMNo3nJsBXfcpJTVhZcXLW7RmTwTt4GVFE7suUBo9sS";
+    const KMNO_LP_MINT = "KMNOLpWrapper111111111111111111111111111111";
+
+    const seenUrls: string[] = [];
+    const mockCgPro = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const u = String(input);
+      seenUrls.push(u);
+      if (init?.method === "POST") {
+        const body = JSON.parse(String(init.body));
+        if (body.method === "getAccountInfo") {
+          return new Response(JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: { value: { data: { parsed: { type: "mint", info: { decimals: 6, supply: "1000000000000000", mintAuthority: null, freezeAuthority: null } } } } },
+          }), { status: 200 });
+        }
+        // Simulate public RPC 403 on getTokenLargestAccounts
+        if (body.method === "getTokenLargestAccounts") {
+          return new Response("Forbidden", { status: 403 });
+        }
+      }
+      if (u.includes(`/tokens/${JUP_CANON}/pools`)) {
+        return new Response(JSON.stringify({
+          data: [
+            {
+              attributes: {
+                address: "JupRealPool1",
+                name: "JUP / USDC",
+                base_token_price_usd: "0.84",
+                fdv_usd: "840000000",
+                reserve_in_usd: "4200000",
+                volume_usd: { h24: "18000000" },
+                transactions: { h24: { buys: 4200, sells: 4100, buyers: 1800, sellers: 1750 } },
+                price_change_percentage: { h1: "0.4", h24: "2.8" },
+                pool_created_at: "2024-02-01T00:00:00Z",
+              },
+              relationships: { base_token: { data: { id: `solana_${JUP_CANON}` } } },
+            },
+            {
+              attributes: {
+                address: "JupRealPool2",
+                name: "JUP / SOL",
+                base_token_price_usd: "0.84",
+                fdv_usd: "840000000",
+                reserve_in_usd: "14500000",
+                volume_usd: { h24: "24000000" },
+                transactions: { h24: { buys: 5100, sells: 4900, buyers: 2100, sellers: 2050 } },
+                price_change_percentage: { h1: "0.4", h24: "2.8" },
+                pool_created_at: "2024-02-01T00:00:00Z",
+              },
+              relationships: { base_token: { data: { id: `solana_${JUP_CANON}` } } },
+            },
+          ],
+        }), { status: 200 });
+      }
+      if (u.includes(`/tokens/${JUP_CANON}/info`)) {
+        return new Response(JSON.stringify({
+          data: {
+            attributes: {
+              address: JUP_CANON,
+              name: "Jupiter",
+              symbol: "JUP",
+              gt_score: 91.2,
+              gt_verified: true,
+              is_honeypot: "no",
+              developer_holding_percentage: "0",
+              holders: { count: 850000, distribution_percentage: { top_10: "44.2", rest: "55.8" } },
+              websites: ["https://jup.ag"],
+              twitter_handle: "JupiterExchange",
+            },
+          },
+        }), { status: 200 });
+      }
+      if (u.includes("search/pools?query=JUP")) {
+        // Trap: CoinGecko search puts JupUSD first! Canonical 1-hop resolution must bypass this trap completely.
+        return new Response(JSON.stringify({
+          data: [{
+            attributes: { address: "JupUsdTrap", name: "JupUSD / USDC", base_token_price_usd: "1.00", reserve_in_usd: "7000000", volume_usd: { h24: "50000000" } },
+            relationships: { base_token: { data: { id: `solana_${JUPUSD_MINT}` } } },
+          }],
+        }), { status: 200 });
+      }
+      if (u.includes("search/pools?query=KMNO")) {
+        // Non-canonical search returns KMNO-SOL LP token at index 0 and real KMNO / USDC at index 1
+        return new Response(JSON.stringify({
+          data: [
+            {
+              attributes: { address: "KmnoLpTrap", name: "KMNO-SOL / USDC", base_token_price_usd: "1.02", reserve_in_usd: "900000", volume_usd: { h24: "800000" }, transactions: { h24: { buys: 50, sells: 50, buyers: 30, sellers: 30 } }, price_change_percentage: { h1: "0", h24: "0" } },
+              relationships: { base_token: { data: { id: `solana_${KMNO_LP_MINT}` } } },
+            },
+            {
+              attributes: { address: "KmnoRealPool", name: "KMNO / USDC", base_token_price_usd: "0.145", reserve_in_usd: "2200000", volume_usd: { h24: "4500000" }, transactions: { h24: { buys: 900, sells: 850, buyers: 400, sellers: 380 } }, price_change_percentage: { h1: "1.1", h24: "5.4" } },
+              relationships: { base_token: { data: { id: `solana_${KMNO_MINT}` } } },
+            },
+          ],
+        }), { status: 200 });
+      }
+      if (u.includes(`/tokens/${KMNO_MINT}/pools`)) {
+        return new Response(JSON.stringify({
+          data: [{
+            attributes: { address: "KmnoRealPool", name: "KMNO / USDC", base_token_price_usd: "0.145", reserve_in_usd: "2200000", volume_usd: { h24: "4500000" }, transactions: { h24: { buys: 900, sells: 850, buyers: 400, sellers: 380 } }, price_change_percentage: { h1: "1.1", h24: "5.4" } },
+            relationships: { base_token: { data: { id: `solana_${KMNO_MINT}` } } },
+          }],
+        }), { status: 200 });
+      }
+      return new Response("not found", { status: 404 });
+    }) as typeof fetch;
+
+    const s = new Sentinel({
+      cg: new CoinGeckoClient({ plan: "pro", apiKey: "PRO_K", fetchFn: mockCgPro, dexFallback: false }),
+      rpc: new SolanaRpc("https://public-rpc.test", mockCgPro),
+    });
+
+    const jupDossier = await s.analyze("JUP");
+    expect(jupDossier.mint).toBe(JUP_CANON);
+    expect(seenUrls.some((u) => u.includes("search/pools?query=JUP"))).toBe(false);
+    // Multi-pool aggregated liquidity ($4.2M + $14.5M = $18.7M / $840M = 2.22% >= 2%) avoids false FDV_LIQ_LOW / FDV_LIQ_GAP
+    expect(jupDossier.risk!.flags.map((f) => f.code)).not.toContain("FDV_LIQ_GAP");
+    expect(jupDossier.risk!.flags.map((f) => f.code)).not.toContain("FDV_LIQ_LOW");
+    // RPC 403 on getTokenLargestAccounts replaces null SOL-RPC-TOP10 with real CoinGecko CG-INFO-TOP10 (44.2%)
+    expect(jupDossier.citations!.some((c) => c.id === "SOL-RPC-TOP10")).toBe(false);
+    expect(jupDossier.citations!.find((c) => c.id === "CG-INFO-TOP10")?.value).toBe(44.2);
+
+    const kmnoDossier = await s.analyze("KMNO");
+    expect(kmnoDossier.mint).toBe(KMNO_MINT);
+    expect(kmnoDossier.pool?.name).toBe("KMNO / USDC");
+  });
+
+  it("calibrates 300-swap wash-trade forensics to avoid false WASH_CHURN_SPIKE on organic directional arbitrage while catching symmetric wash churn", () => {
+    // 1. Organic active pool (100 swaps, 60 wallets, 14 arb bots doing small round-trips, strong directional sell flow)
+    const organicRows: unknown[] = [];
+    for (let i = 0; i < 14; i++) {
+      organicRows.push({ attributes: { tx_from_address: `Arb${i}`, kind: "buy", volume_in_usd: "120" } });
+      organicRows.push({ attributes: { tx_from_address: `Arb${i}`, kind: "sell", volume_in_usd: "150" } });
+    }
+    for (let i = 0; i < 46; i++) {
+      organicRows.push({ attributes: { tx_from_address: `Seller${i}`, kind: "sell", volume_in_usd: "420" } });
+    }
+    for (let i = 0; i < 26; i++) {
+      organicRows.push({ attributes: { tx_from_address: `Buyer${i}`, kind: "buy", volume_in_usd: "180" } });
+    }
+    const organicTf = parseTradeForensics({ data: organicRows })!;
+    expect(organicTf.sampledTrades).toBe(100);
+    expect(organicTf.pingPongWallets).toBe(14);
+    expect(classifyPingPongWash(organicTf)).toBeNull();
+
+    // 2. Genuine high-volume symmetric wash churn over >40 swaps (8 bots churning 95% of volume back and forth)
+    const washRows: unknown[] = [];
+    for (let i = 0; i < 30; i++) {
+      const bot = `WashBot${i % 8}`;
+      washRows.push({ attributes: { tx_from_address: bot, kind: "buy", volume_in_usd: "2500" } });
+      washRows.push({ attributes: { tx_from_address: bot, kind: "sell", volume_in_usd: "2490" } });
+    }
+    washRows.push({ attributes: { tx_from_address: "Retail1", kind: "buy", volume_in_usd: "150" } });
+    washRows.push({ attributes: { tx_from_address: "Retail2", kind: "buy", volume_in_usd: "120" } });
+    const washTf = parseTradeForensics({ data: washRows })!;
+    expect(washTf.sampledTrades).toBe(62);
+    expect(classifyPingPongWash(washTf)).toBe("high");
   });
 });

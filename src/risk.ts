@@ -5,6 +5,31 @@ const clamp = (n: number, lo = 0, hi = 100) => Math.min(hi, Math.max(lo, n));
 export interface RiskForensicsContext {
   tokenIntel?: TokenIntel | null;
   tradeForensics?: TradeForensics | null;
+  totalIndexedLiquidityUsd?: number | null;
+}
+
+/**
+ * Distinguishes genuine wash-bot self-churn from normal DEX arbitrage/market-making on 300-swap feeds.
+ */
+export function classifyPingPongWash(tf: TradeForensics | null | undefined): "high" | "medium" | null {
+  if (!tf || tf.pingPongWallets <= 0) return null;
+  if (tf.sampledTrades <= 40) {
+    if (tf.pingPongWallets >= 2) return "high";
+    if (tf.pingPongWallets === 1 && tf.sampledTrades >= 6) return "medium";
+    return null;
+  }
+  // Large live trade window (>40 swaps, e.g. CoinGecko 300-swap tape):
+  // Require high round-trip wallet share + dominant round-trip volume + non-directional symmetric churn.
+  const walletRatio = tf.uniqueWallets > 0 ? tf.pingPongWallets / tf.uniqueWallets : 0;
+  const ppVolPct = tf.pingPongVolumeSharePct ?? 0;
+  const netRatio = tf.netFlowRatio ?? 0;
+  if ((walletRatio >= 0.45 && ppVolPct >= 65 && netRatio <= 0.25) || (walletRatio >= 0.6 && ppVolPct >= 75)) {
+    return "high";
+  }
+  if (walletRatio >= 0.35 && ppVolPct >= 55 && netRatio <= 0.3) {
+    return "medium";
+  }
+  return null;
 }
 
 /** Deterministic risk + anomaly scoring. Pure function: same inputs -> same output. */
@@ -23,7 +48,8 @@ export function scoreRisk(
   else if (liq < 100_000) add("LIQ_LOW", "low", `Modest liquidity $${liq.toFixed(0)}`, 6);
 
   const fdv = pool.fdvUsd ?? pool.marketCapUsd;
-  const liqFdv = fdv && fdv > 0 ? liq / fdv : null;
+  const effFdvLiq = Math.max(liq, extra?.totalIndexedLiquidityUsd ?? 0);
+  const liqFdv = fdv && fdv > 0 ? effFdvLiq / fdv : null;
   if (liqFdv !== null && liqFdv < 0.005) add("FDV_LIQ_GAP", "high", `Liquidity is ${(liqFdv * 100).toFixed(2)}% of FDV - price easily manipulated`, 15);
   else if (liqFdv !== null && liqFdv < 0.02) add("FDV_LIQ_LOW", "medium", `Liquidity is ${(liqFdv * 100).toFixed(2)}% of FDV`, 8);
 
@@ -68,6 +94,11 @@ export function scoreRisk(
   }
 
   const intel = extra?.tokenIntel ?? null;
+  // Fallback to CoinGecko Pro top-10 holder % when public Solana RPC blocks getTokenLargestAccounts (403/429)
+  if ((!mint || mint.top10Pct === null) && intel?.holdersTop10Pct !== null && intel?.holdersTop10Pct !== undefined) {
+    if (intel.holdersTop10Pct > 70) add("TOP10_HOLDERS", "high", `Top 10 holders own ${intel.holdersTop10Pct.toFixed(1)}% (CoinGecko Onchain)`, 12);
+    else if (intel.holdersTop10Pct > 50) add("TOP10_MED", "medium", `Top 10 holders own ${intel.holdersTop10Pct.toFixed(1)}% (CoinGecko Onchain)`, 6);
+  }
   if (intel) {
     if (intel.isHoneypot === "yes") {
       add("HONEYPOT_FLAGGED", "high", "CoinGecko Onchain security intel flags token as honeypot (is_honeypot=yes)", 35);
@@ -93,12 +124,13 @@ export function scoreRisk(
 
   const tf = extra?.tradeForensics ?? null;
   if (tf) {
-    if (tf.pingPongWallets >= 2) {
+    const washSeverity = classifyPingPongWash(tf);
+    if (washSeverity === "high") {
       anomaly += 25;
-      add("PING_PONG_WASH", "high", `${tf.pingPongWallets} wallets executed both buys and sells in recent swaps (${tf.sampledTrades} sampled trades)`, 14);
-    } else if (tf.pingPongWallets === 1 && tf.sampledTrades >= 6) {
+      add("PING_PONG_WASH", "high", `${tf.pingPongWallets} wallets executed symmetric buy+sell wash churn (${tf.sampledTrades} sampled trades)`, 14);
+    } else if (washSeverity === "medium") {
       anomaly += 12;
-      add("PING_PONG_WASH", "medium", `1 wallet executed round-trip buy+sell swaps in recent window (${tf.sampledTrades} sampled trades)`, 7);
+      add("PING_PONG_WASH", "medium", `${tf.pingPongWallets} wallet(s) executed round-trip buy+sell swaps in recent window (${tf.sampledTrades} sampled trades)`, 7);
     }
     if (tf.topWalletVolumeSharePct !== null && tf.sampledTrades >= 6 && tf.topWalletVolumeSharePct > 45) {
       anomaly += 20;
@@ -126,7 +158,7 @@ export function scoreRisk(
       tradesPerTrader,
       ageHours,
       top1Pct: mint?.top1Pct ?? null,
-      top10Pct: mint?.top10Pct ?? null,
+      top10Pct: mint?.top10Pct ?? intel?.holdersTop10Pct ?? null,
       gtScore: intel?.gtScore ?? null,
       developerHoldingPct: intel?.developerHoldingPct ?? null,
       pingPongWallets: tf?.pingPongWallets ?? null,

@@ -36,7 +36,7 @@
 ## Quick Verification
 ```bash
 npm install
-npm test && npm run typecheck          # 69 deterministic unit + HTTP + MCP + x402 + Actions/Blinks + forensics tests
+npm test && npm run typecheck          # 71 deterministic unit + HTTP + MCP + x402 + Actions/Blinks + forensics tests
 npm run demo                           # offline CRITICAL dossier (GT intel + OHLCV + 3-tier exit + citations + Memo v2)
 npx tsx src/cli.ts why-moved WashTradeFixtureMint11111111111111111111 --offline
 npx tsx src/cli.ts compare SoundFixtureMint111111111111111111111111,WashTradeFixtureMint11111111111111111111,RugRiskFixtureMint1111111111111111111111 --offline

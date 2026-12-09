@@ -36,9 +36,10 @@ export class SolanaRpc {
     this.f = fetchFn ?? ((i, n) => fetch(i, n));
     this.timeoutMs = timeoutMs ?? (fetchFn ? 0 : 6000);
   }
-  private async callEndpoint(endpoint: string, method: string, params: unknown[]): Promise<any> {
-    const ctl = this.timeoutMs ? new AbortController() : null;
-    const timer = ctl ? setTimeout(() => ctl.abort(), this.timeoutMs) : null;
+  private async callEndpoint(endpoint: string, method: string, params: unknown[], overrideTimeoutMs?: number): Promise<any> {
+    const effTimeout = overrideTimeoutMs ?? this.timeoutMs;
+    const ctl = effTimeout ? new AbortController() : null;
+    const timer = ctl ? setTimeout(() => ctl.abort(), effTimeout) : null;
     try {
       const res = await this.f(endpoint, {
         method: "POST", headers: { "content-type": "application/json" },
@@ -53,20 +54,33 @@ export class SolanaRpc {
       if (timer) clearTimeout(timer);
     }
   }
-  private async call(method: string, params: unknown[]): Promise<any> {
+  private async call(method: string, params: unknown[], overrideTimeoutMs?: number): Promise<any> {
     let lastErr: unknown;
     for (const endpoint of this.urls) {
       try {
-        return await this.callEndpoint(endpoint, method, params);
+        return await this.callEndpoint(endpoint, method, params, overrideTimeoutMs);
       } catch (e) {
         lastErr = e;
       }
     }
     throw lastErr instanceof Error ? lastErr : new Error(String(lastErr ?? "Solana RPC failed"));
   }
+  private async fetchLargestAccountsBestEffort(mint: string): Promise<number[] | null> {
+    try {
+      // Cap best-effort holder scan timeout in live mode so public RPC 403/429s never stall /analyze by 4+ seconds
+      const fastTimeout = this.timeoutMs > 0 ? Math.min(this.timeoutMs, 1400) : undefined;
+      const big = await this.call("getTokenLargestAccounts", [mint], fastTimeout);
+      return (big?.value ?? []).map((v: any) => Number(v.amount));
+    } catch {
+      return null;
+    }
+  }
   async getMintInfo(mint: string): Promise<MintInfo> {
     const empty: MintInfo = { mint, exists: false, decimals: null, supply: null, mintAuthority: null, freezeAuthority: null, top1Pct: null, top10Pct: null };
-    const acc = await this.call("getAccountInfo", [mint, { encoding: "jsonParsed" }]);
+    const [acc, amts] = await Promise.all([
+      this.call("getAccountInfo", [mint, { encoding: "jsonParsed" }]),
+      this.fetchLargestAccountsBestEffort(mint),
+    ]);
     const info = acc?.value?.data?.parsed?.info;
     if (!info || acc.value.data.parsed.type !== "mint") return empty;
     const out: MintInfo = {
@@ -74,15 +88,11 @@ export class SolanaRpc {
       mintAuthority: info.mintAuthority ?? null, freezeAuthority: info.freezeAuthority ?? null,
       top1Pct: null, top10Pct: null,
     };
-    try {
-      const big = await this.call("getTokenLargestAccounts", [mint]);
-      const amts: number[] = (big?.value ?? []).map((v: any) => Number(v.amount));
-      const total = Number(info.supply);
-      if (amts.length && total > 0) {
-        out.top1Pct = (amts[0] / total) * 100;
-        out.top10Pct = (amts.slice(0, 10).reduce((a, b) => a + b, 0) / total) * 100;
-      }
-    } catch { /* holder concentration is best-effort */ }
+    const total = Number(info.supply);
+    if (amts && amts.length && total > 0) {
+      out.top1Pct = (amts[0] / total) * 100;
+      out.top10Pct = (amts.slice(0, 10).reduce((a, b) => a + b, 0) / total) * 100;
+    }
     return out;
   }
 

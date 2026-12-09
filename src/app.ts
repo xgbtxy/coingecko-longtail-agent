@@ -380,6 +380,9 @@ svg text{font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
   <div class="demo-strip">
     <span class="lbl">QUICK PRESETS:</span>
     <button id="btnLiveScan" type="button">Scan Live Solana Pools</button>
+    <button id="liveBonk" class="btn-cta" type="button">Live: BONK</button>
+    <button id="liveJup" class="btn-cta" type="button">Live: JUP</button>
+    <button id="liveSol" class="btn-cta" type="button">Live: SOL</button>
     <button id="btnDemoCompare" class="btn-warn" type="button">Demo: RUGGY vs SOLID Compare</button>
     <button id="fillRug" type="button">Fixture: RUGGY</button>
     <button id="fillWash" type="button">Fixture: WASHY</button>
@@ -651,16 +654,20 @@ function renderScanView(j){
   if(j.fallbackNotice)h+='<div class="card" style="border-color:#f5c542;color:#f5c542">'+esc(j.fallbackNotice)+'</div>';
   h+='<div class="card"><h2><span>Solana Long-Tail Pool Scan ('+rs.length+' pools)'+(j.dataSource?' <span class="badge">'+esc(j.dataSource)+'</span>':'')+'</span><div style="display:flex;gap:8px;align-items:center"><button id="pickTop3" type="button">Select Top 3</button><button id="compareSelectedBtn" class="btn-warn" type="button" disabled>Compare Selected (0/4)</button></div></h2>';
   h+='<div style="color:#88a0b8;font-size:12px;margin-bottom:8px">Check 2 to 4 pools below and click <b>Compare Selected</b> to run side-by-side 3-tier Jupiter exit-liquidity comparison.</div>';
-  h+='<div style="overflow-x:auto"><table><thead><tr><th>Pick</th><th>Pool</th><th>Risk Level</th><th>Anomaly</th><th>Paper Liq</th><th>24h Vol</th><th>Opportunity</th><th>Action</th></tr></thead><tbody>';
+  h+='<div style="overflow-x:auto"><table><thead><tr><th>Pick</th><th>Pool</th><th>Risk Level</th><th>Anomaly</th><th>Paper Liq</th><th>24h Vol</th><th>24h &Delta;</th><th>Opportunity</th><th>Action</th></tr></thead><tbody>';
   rs.forEach(function(r){
+    const chg=r.priceChange24hPct!=null?Number(r.priceChange24hPct):null;
+    const chgStr=chg!=null?(chg>=0?'+'+chg.toFixed(1)+'%':chg.toFixed(1)+'%'):'n/a';
+    const chgCol=chg==null?'#88a0b8':chg>=0?'#2ee59d':'#ff4d6d';
     h+='<tr><td><input type="checkbox" class="pool-chk" data-mint="'+esc(r.mint)+'"></td>';
     h+='<td><b>'+esc(r.name)+'</b><div style="font-size:11px;color:#88a0b8">'+esc(r.mint.slice(0,6)+'...'+r.mint.slice(-4))+'</div></td>';
     h+='<td><span class="lvl lvl-'+esc(r.level)+'">'+esc(r.level)+' ('+r.riskScore+')</span></td>';
     h+='<td>'+r.anomalyScore+'/100</td>';
     h+='<td>'+esc(fmtUsd(r.liquidityUsd))+'</td>';
     h+='<td>'+esc(fmtUsd(r.volume24hUsd))+'</td>';
+    h+='<td style="color:'+chgCol+';font-weight:700">'+esc(chgStr)+'</td>';
     h+='<td><b>'+r.opportunity+'</b>/100</td>';
-    h+='<td><button type="button" class="row-analyze" data-mint="'+esc(r.mint)+'">Analyze</button></td></tr>';
+    h+='<td style="display:flex;gap:5px;flex-wrap:wrap"><button type="button" class="row-analyze" data-mint="'+esc(r.mint)+'">Analyze</button><button type="button" class="row-gate btn-warn" data-mint="'+esc(r.mint)+'">Swap Gate</button></td></tr>';
   });
   h+='</tbody></table></div></div>'+renderMcpCard();
   vis.innerHTML=h;bindCopyButtons(vis);
@@ -688,6 +695,9 @@ function renderScanView(j){
   };
   vis.querySelectorAll('.row-analyze').forEach(function(b){
     b.onclick=function(){const m=b.getAttribute('data-mint');q.value=m;run('/analyze?q='+encodeURIComponent(m))};
+  });
+  vis.querySelectorAll('.row-gate').forEach(function(b){
+    b.onclick=function(){const m=b.getAttribute('data-mint');q.value=m;run('/price-check?q='+encodeURIComponent(m)+'&amountUsd='+encodeURIComponent((document.getElementById('amtUsd')&&document.getElementById('amtUsd').value.trim())||'1000'))};
   });
 }
 
@@ -719,6 +729,9 @@ function renderCompareView(j){
   vis.innerHTML=h;bindCopyButtons(vis);
   vis.querySelectorAll('.row-analyze').forEach(function(b){
     b.onclick=function(){const m=b.getAttribute('data-mint');q.value=m;run('/analyze?q='+encodeURIComponent(m))};
+  });
+  vis.querySelectorAll('.row-gate').forEach(function(b){
+    b.onclick=function(){const m=b.getAttribute('data-mint');q.value=m;run('/price-check?q='+encodeURIComponent(m)+'&amountUsd='+encodeURIComponent((document.getElementById('amtUsd')&&document.getElementById('amtUsd').value.trim())||'1000'))};
   });
 }
 
@@ -854,6 +867,9 @@ document.getElementById('fillWash').onclick=function(){q.value='${FIXTURE_MINTS.
 document.getElementById('fillOk').onclick=function(){q.value='${FIXTURE_MINTS.solid}';demo.checked=true;run('/analyze?q=${FIXTURE_MINTS.solid}')};
 document.getElementById('btnMegaScan').onclick=function(){demo.checked=false;scanModeEl.value='megafilter';run('/scan?mode=megafilter&minReserveUsd=10000&minVolume24hUsd=5000&limit=10')};
 document.getElementById('btnLiveScan').onclick=function(){demo.checked=false;scanModeEl.value='all';run('/scan?limit=10')};
+document.getElementById('liveBonk').onclick=function(){demo.checked=false;q.value='BONK';run('/analyze?q=BONK')};
+document.getElementById('liveJup').onclick=function(){demo.checked=false;q.value='JUP';run('/analyze?q=JUP')};
+document.getElementById('liveSol').onclick=function(){demo.checked=false;q.value='SOL';run('/analyze?q=SOL')};
 document.getElementById('btnWhyMoved').onclick=function(){demo.checked=true;q.value='${FIXTURE_MINTS.wash}';run('/why-moved?q=${FIXTURE_MINTS.wash}')};
 document.getElementById('btnPriceCheckDemo').onclick=function(){demo.checked=true;q.value='${FIXTURE_MINTS.wash}';amtEl.value='2500';run('/price-check?q=${FIXTURE_MINTS.wash}&amountUsd=2500')};
 document.getElementById('btnBlinkPreview').onclick=function(){if(!q.value.trim()){demo.checked=true;q.value='${FIXTURE_MINTS.wash}'}runBlinkPreview()};
@@ -1100,7 +1116,9 @@ export async function handleWeb(req: Request, o: ServerOpts): Promise<Response> 
         info: {
           title: "CoinGecko Long-Tail Sentinel",
           version: VERSION,
-          description: ATTRIBUTION,
+          description: `${ATTRIBUTION} — Autonomous Solana due-diligence, CoinGecko Analyst Pro Megafilter, Pre-Trade Swap Price-Check Gate, Solana Actions/Blinks v2 & Solana USDC x402 v2 server.`,
+          "x-guidance":
+            "Use GET /scan?mode=megafilter, GET /analyze?q=<mint>, GET /why-moved?q=<mint>, GET /price-check?q=<mint>&amountUsd=1000, or GET /compare?q=<m1>,<m2> for free cited Solana analytics (Data by CoinGecko API); GET/POST /api/actions/attest?q=<mint> for unsigned Solana Actions/Blinks v2 Memo v2 transactions; GET /premium/analyze?q=<mint> ($0.02 Solana USDC via x402 v2) for full dossiers; or connect MCP clients to POST /mcp.",
           contact: { email: "xgbtxy@users.noreply.github.com" },
         },
         servers: [{ url: u.origin }],
@@ -1213,6 +1231,9 @@ export async function handleWeb(req: Request, o: ServerOpts): Promise<Response> 
         asset: SOLANA_USDC_MINT,
         payTo: o.x402.payTo || null,
         priceUsdc: String(o.x402.priceUsdc),
+        mcpEndpoint: "/mcp",
+        mcpUrl: `${u.origin}/mcp`,
+        facilitator: (o.x402.facilitatorUrl || "https://x402.org/facilitator").replace(/\/$/, ""),
         resources: [`${u.origin}/premium/analyze`],
         endpoints: {
           freeScan: "/scan",

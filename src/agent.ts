@@ -20,9 +20,9 @@ import {
   type WhyMovedReport,
 } from "./types.js";
 import { CoinGeckoClient, type PoolsResult } from "./coingecko.js";
-import { KNOWN_SOLANA_DECIMALS } from "./dexscreener.js";
+import { CANONICAL_SOLANA_MINTS, KNOWN_SOLANA_DECIMALS } from "./dexscreener.js";
 import { SolanaRpc, isSolanaAddress } from "./solana.js";
-import { scoreRisk } from "./risk.js";
+import { classifyPingPongWash, scoreRisk } from "./risk.js";
 import { JupiterClient, SELL_SIZES_USD, exitFlag } from "./jupiter.js";
 import { buildAttestation } from "./memo.js";
 
@@ -84,7 +84,7 @@ export function synthesizeWhyItMoved(
   const volumeSurgeRatio = medianVol > 0 ? round2(peakVol / medianVol) : null;
 
   let regime: MoveRegime = "STEADY_ACCUMULATION";
-  if (tf && (tf.pingPongWallets >= 2 || (tf.topWalletVolumeSharePct !== null && tf.topWalletVolumeSharePct > 45))) {
+  if (tf && (classifyPingPongWash(tf) === "high" || (tf.topWalletVolumeSharePct !== null && tf.topWalletVolumeSharePct > 45))) {
     regime = "WASH_CHURN_SPIKE";
   } else if ((returnWindowPct !== null && returnWindowPct <= -15) || pool.priceChange24hPct <= -25) {
     regime = "SELL_OFF_CAPITULATION";
@@ -182,8 +182,12 @@ export function buildCitations(args: {
   if (mintInfo && mintInfo.exists) {
     out.push(
       { id: "SOL-RPC-AUTHORITY", source: "Solana Mainnet JSON-RPC", endpoint: "POST getAccountInfo (jsonParsed)", fieldPath: "result.value.data.parsed.info.mintAuthority", metric: "mintAuthorityActive", value: Boolean(mintInfo.mintAuthority), fetchedAt },
-      { id: "SOL-RPC-TOP10", source: "Solana Mainnet JSON-RPC", endpoint: "POST getTokenLargestAccounts", fieldPath: "result.value[0..9].amount", metric: "top10HolderPct", value: mintInfo.top10Pct !== null ? round2(mintInfo.top10Pct) : null, fetchedAt },
     );
+    if (mintInfo.top10Pct !== null) {
+      out.push({ id: "SOL-RPC-TOP10", source: "Solana Mainnet JSON-RPC", endpoint: "POST getTokenLargestAccounts", fieldPath: "result.value[0..9].amount", metric: "top10HolderPct", value: round2(mintInfo.top10Pct), fetchedAt });
+    } else if (tokenIntel?.holdersTop10Pct !== null && tokenIntel?.holdersTop10Pct !== undefined) {
+      out.push({ id: "CG-INFO-TOP10", source: cgLabel, endpoint: `/networks/solana/tokens/${mint}/info`, fieldPath: "data.attributes.holders.distribution_percentage.top_10", metric: "top10HolderPct", value: round2(tokenIntel.holdersTop10Pct), fetchedAt });
+    }
   }
   if (exitLiquidity && exitLiquidity.status !== "unavailable") {
     out.push(
@@ -410,6 +414,15 @@ export class Sentinel {
       return { mint: clean, pools: [], dataSource: "coingecko-onchain" };
     }
 
+    if (!isSolanaAddress(clean)) {
+      const normTicker = clean.toLowerCase().replace(/^\$/, "");
+      const canonicalMint = CANONICAL_SOLANA_MINTS[normTicker];
+      if (canonicalMint) {
+        const direct = await this.resolve(canonicalMint, 1);
+        if (direct.pools.length > 0) return direct;
+      }
+    }
+
     let found: PoolsResult;
     try {
       found = this.remember(await this.deps.cg.searchMeta(clean));
@@ -433,7 +446,15 @@ export class Sentinel {
     }
 
     if (!found.pools.length) throw new Error(`No Solana pool found for query "${clean}"`);
-    const topMint = found.pools[0].mint;
+    const normQuerySym = clean.toLowerCase().replace(/^\$/, "");
+    const exactBasePools = found.pools.filter((p) => {
+      const basePart = (p.name.split("/")[0] ?? "").trim().replace(/^\$/, "").toLowerCase();
+      return basePart === normQuerySym;
+    });
+    const bestMatchPool = exactBasePools.length > 0
+      ? [...exactBasePools].sort((a, b) => (b.liquidityUsd - a.liquidityUsd) || (b.volume24hUsd - a.volume24hUsd))[0]
+      : found.pools[0];
+    const topMint = bestMatchPool.mint;
     const sameMintPools = found.pools.filter((p) => p.mint === topMint);
     if (
       depth >= 1
@@ -468,8 +489,9 @@ export class Sentinel {
     const tradeForensics = tradesRes.data ?? null;
     const generatedAt = (this.deps.now?.() ?? new Date()).toISOString();
 
+    const totalIndexedLiquidityUsd = pools.reduce((s, p) => s + Math.max(0, p.liquidityUsd), 0);
     let risk = pool
-      ? scoreRisk(pool, mintInfo, Date.parse(generatedAt), { tokenIntel, tradeForensics })
+      ? scoreRisk(pool, mintInfo, Date.parse(generatedAt), { tokenIntel, tradeForensics, totalIndexedLiquidityUsd })
       : null;
 
     let exitLiquidity: ExitLiquidity | null = null;
@@ -599,8 +621,9 @@ export class Sentinel {
     const tokenIntel = intelRes.data ?? null;
     const tradeForensics = tradesRes.data ?? null;
     const generatedAt = (this.deps.now?.() ?? new Date()).toISOString();
+    const totalIndexedLiquidityUsd = pools.reduce((s, p) => s + Math.max(0, p.liquidityUsd), 0);
     const risk = pool
-      ? scoreRisk(pool, mintInfo, Date.parse(generatedAt), { tokenIntel, tradeForensics })
+      ? scoreRisk(pool, mintInfo, Date.parse(generatedAt), { tokenIntel, tradeForensics, totalIndexedLiquidityUsd })
       : null;
 
     const coingeckoSpotUsd = pool && Number.isFinite(pool.priceUsd) && pool.priceUsd > 0 ? pool.priceUsd : null;
@@ -843,7 +866,21 @@ export class Sentinel {
       .map((pool) => {
         const risk = scoreRisk(pool, null, now);
         const opportunity = Math.max(0, Math.round(Math.min(100, Math.log10(1 + Math.max(0, pool.volume24hUsd)) * 12 + Math.max(0, pool.priceChange24hPct) / 10) - risk.score * 0.6));
-        return { name: pool.name, mint: pool.mint, liquidityUsd: pool.liquidityUsd, volume24hUsd: pool.volume24hUsd, riskScore: risk.score, level: risk.level, anomalyScore: risk.anomalyScore, opportunity };
+        return {
+          name: pool.name,
+          mint: pool.mint,
+          poolAddress: pool.address,
+          priceUsd: pool.priceUsd,
+          priceChange1hPct: pool.priceChange1hPct,
+          priceChange24hPct: pool.priceChange24hPct,
+          liquidityUsd: pool.liquidityUsd,
+          volume24hUsd: pool.volume24hUsd,
+          riskScore: risk.score,
+          level: risk.level,
+          anomalyScore: risk.anomalyScore,
+          topFlags: risk.flags.slice(0, 3).map((f) => f.code),
+          opportunity,
+        };
       })
       .sort((a, b) => b.opportunity - a.opportunity)
       .slice(0, safeLimit);

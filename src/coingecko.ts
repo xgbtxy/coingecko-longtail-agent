@@ -204,10 +204,14 @@ export function parseTradeForensics(json: any): TradeForensics | null {
   }
 
   let pingPongWallets = 0;
+  let pingPongVol = 0;
   let topWalletAddress: string | null = null;
   let topWalletVol = 0;
   for (const [addr, w] of wallets.entries()) {
-    if (w.buys > 0 && w.sells > 0) pingPongWallets++;
+    if (w.buys > 0 && w.sells > 0) {
+      pingPongWallets++;
+      pingPongVol += w.vol;
+    }
     if (w.vol > topWalletVol) {
       topWalletVol = w.vol;
       topWalletAddress = addr;
@@ -216,6 +220,12 @@ export function parseTradeForensics(json: any): TradeForensics | null {
   const totalVol = buyVolumeUsd + sellVolumeUsd;
   const topWalletVolumeSharePct = totalVol > 0 && topWalletAddress
     ? Math.round((topWalletVol / totalVol) * 10000) / 100
+    : null;
+  const pingPongVolumeSharePct = totalVol > 0
+    ? Math.round((pingPongVol / totalVol) * 10000) / 100
+    : null;
+  const netFlowRatio = totalVol > 0
+    ? Math.round((Math.abs(buyVolumeUsd - sellVolumeUsd) / totalVol) * 10000) / 10000
     : null;
 
   return {
@@ -227,6 +237,8 @@ export function parseTradeForensics(json: any): TradeForensics | null {
     sellVolumeUsd: Math.round(sellVolumeUsd * 100) / 100,
     netOrderFlowUsd: Math.round((buyVolumeUsd - sellVolumeUsd) * 100) / 100,
     pingPongWallets,
+    pingPongVolumeSharePct,
+    netFlowRatio,
     topWalletAddress,
     topWalletVolumeSharePct,
     anomalousTrades,
