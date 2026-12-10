@@ -287,13 +287,13 @@ export class CoinGeckoClient {
     this.cacheNamespace = `${pro ? "pro" : "demo"}-${this.hasKey ? "keyed" : "keyless"}`;
     this.timeoutMs = cfg.timeoutMs ?? (cfg.fetchFn ? 0 : 8000);
     this.base = cfg.baseUrl ?? (pro ? "https://pro-api.coingecko.com/api/v3/onchain" : "https://api.coingecko.com/api/v3/onchain");
-    if (!cfg.baseUrl) this.headers["user-agent"] = "coingecko-longtail-agent/0.5.0";
+    if (!cfg.baseUrl) this.headers["user-agent"] = "coingecko-longtail-agent/0.5.1";
     if (cfg.apiKey) this.headers[pro ? "x-cg-pro-api-key" : "x-cg-demo-api-key"] = cfg.apiKey;
     this.dex = new DexScreenerClient({ fetchFn: this.f, timeoutMs: this.timeoutMs || 8000 });
   }
 
   private edgeKey(key: string): string {
-    return `https://cache.coingecko-longtail-agent.internal/v0.5.0/${this.cacheNamespace}/${encodeURIComponent(key)}`;
+    return `https://cache.coingecko-longtail-agent.internal/v0.5.1/${this.cacheNamespace}/${encodeURIComponent(key)}`;
   }
 
   private async readCache(key: string): Promise<PoolsResult | null> {

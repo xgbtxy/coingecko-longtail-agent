@@ -21,7 +21,7 @@ import {
 import { createApp } from "../src/server.js";
 import { handleWeb } from "../src/app.js";
 import { normalizePriceUsdc, paymentRequirements, settlePayment, SOLANA_MAINNET, verifyAndSettlePayment, verifyPayment, verifyPaymentDetailed } from "../src/x402.js";
-import { parseDexScreenerPair } from "../src/dexscreener.js";
+import { CANONICAL_SOLANA_MINTS, parseDexScreenerPair } from "../src/dexscreener.js";
 import fs from "node:fs";
 import path from "node:path";
 import { ATTRIBUTION, SOLANA_USDC_MINT } from "../src/types.js";
@@ -203,7 +203,7 @@ describe("http server", () => {
     await withServer({ payTo: "", priceUsdc: 0.02 }, async (b) => {
       const post = (body: unknown) => fetch(`${b}/mcp`, { method: "POST", body: JSON.stringify(body) }).then((r) => r.json());
       const init = await post({ jsonrpc: "2.0", id: 0, method: "initialize" });
-      expect(init.result.serverInfo.version).toBe("0.5.0");
+      expect(init.result.serverInfo.version).toBe("0.5.1");
       expect(init.result.capabilities).toEqual({ tools: { listChanged: false } });
       const tools = (await post({ jsonrpc: "2.0", id: 1, method: "tools/list" })).result.tools;
       expect(tools).toHaveLength(5);
@@ -479,7 +479,8 @@ describe("v0.3.2 compare matrix, /compare route, /llms.txt, and x402scan openapi
     expect(r.status).toBe(200);
     expect(r.headers.get("content-type")).toContain("text/plain");
     const txt = await r.text();
-    expect(txt).toContain("v0.5.0");
+    expect(txt).toContain("v0.5.1");
+    expect(txt).toContain("/api/actions/price-check");
     expect(txt).toContain("Data by CoinGecko API");
     expect(txt).toContain("/why-moved?q=");
     expect(txt).toContain("explain_price_move");
@@ -495,7 +496,9 @@ describe("v0.3.2 compare matrix, /compare route, /llms.txt, and x402scan openapi
   it("GET /openapi.json & /.well-known/x402 reflect v0.3.2 and x402scan compliance", async () => {
     const opts = { sentinel: mk(), x402: { payTo: "BZzBzvG71psSKW9GHovEQvdhoF6hRNVJe6yWEyjYP1k3", priceUsdc: 0.02 } };
     const oa: any = await (await handleWeb(new Request("https://w.test/openapi.json"), opts)).json();
-    expect(oa.info.version).toBe("0.5.0");
+    expect(oa.info.version).toBe("0.5.1");
+    expect(oa.info["x-guidance"]).toContain("/api/actions/price-check");
+    expect(oa.paths["/api/actions/price-check"].get.security).toEqual([]);
     expect(oa.info["x-guidance"]).toContain("/premium/analyze");
     expect(oa.info["x-guidance"]).toContain("/mcp");
     expect(oa.paths["/why-moved"].get.security).toEqual([]);
@@ -508,7 +511,7 @@ describe("v0.3.2 compare matrix, /compare route, /llms.txt, and x402scan openapi
     expect(oa.paths["/premium/analyze"].get["x-payment-info"].price.amount).toBe("0.020000");
 
     const wk: any = await (await handleWeb(new Request("https://w.test/.well-known/x402"), opts)).json();
-    expect(wk.version).toBe("0.5.0");
+    expect(wk.version).toBe("0.5.1");
     expect(wk.mcpEndpoint).toBe("/mcp");
     expect(wk.mcpUrl).toBe("https://w.test/mcp");
     expect(wk.facilitator).toBe("https://x402.org/facilitator");
@@ -573,7 +576,7 @@ describe("v0.3.2 Glama A-grade MCP protocol, x402 resources, backlink & boundary
     const init2503 = await (await mcpPost(JSON.stringify({ jsonrpc: "2.0", id: 13, method: "initialize", params: { protocolVersion: "2025-03-26" } }), o)).json();
     expect(init2503.result.protocolVersion).toBe("2025-03-26");
     expect(init2503.result.capabilities).toEqual({ tools: { listChanged: false } });
-    expect(init2503.result.serverInfo.version).toBe("0.5.0");
+    expect(init2503.result.serverInfo.version).toBe("0.5.1");
 
     const init2511 = await (await mcpPost(JSON.stringify({ jsonrpc: "2.0", id: 14, method: "initialize", params: { protocolVersion: "2025-11-25" } }), o)).json();
     expect(init2511.result.protocolVersion).toBe("2025-11-25");
@@ -1222,7 +1225,7 @@ describe("v0.4.0 CoinGecko Pro TokenIntel, OHLCV Why-It-Moved, Swap Forensics & 
     expect(parsedMcp.citations.length).toBeGreaterThanOrEqual(8);
 
     const serverJson = JSON.parse(fs.readFileSync(path.resolve(__dirname, "../server.json"), "utf8"));
-    expect(serverJson.version).toBe("0.5.0");
+    expect(serverJson.version).toBe("0.5.1");
     expect(serverJson.description.length).toBeLessThanOrEqual(100);
   });
 
@@ -1683,7 +1686,7 @@ describe("v0.5.0 CoinGecko Pro Megafilter, Pre-Trade Swap Price-Check Gate & Sol
     const html = await (
       await handleWeb(new Request("https://w.test/"), { sentinel: mkJ(), x402: { payTo: "", priceUsdc: 0.02 } })
     ).text();
-    expect(html).toContain("v0.5.0");
+    expect(html).toContain("v0.5.1");
     expect(html).toContain("JUDGE 3-MIN SHOWCASE");
     expect(html).toContain("1. Megafilter Live Scan");
     expect(html).toContain("2. Why-It-Moved + Wash Forensics");
@@ -1691,6 +1694,9 @@ describe("v0.5.0 CoinGecko Pro Megafilter, Pre-Trade Swap Price-Check Gate & Sol
     expect(html).toContain("4. Solana Action / Blink Memo v2");
     expect(html).toContain("5-Tool MCP");
     expect(html).toContain("dial.to");
+    expect(html).toContain("Unregistered dev domain may show Dialect notice; use the 1-Click Unsigned Tx Builder below.");
+    expect(html).toContain("Pro /onchain/pools/megafilter");
+    expect(html).toContain("renderCitationsCard(j.citations)");
     expect(html).toContain("/actions.json");
     expect(html).toContain("Data by CoinGecko API");
   });
@@ -2199,5 +2205,366 @@ describe("v0.5.0 CoinGecko Pro Megafilter, Pre-Trade Swap Price-Check Gate & Sol
     );
     expect(act413.status).toBe(413);
     expect(act413.headers.get("X-Action-Version")).toBe("2.1.3");
+  });
+
+  it("calibrates blue-chip price-check to SAFE (BONK/JUP/SOL profiles) while preserving WARN/BLOCK on authority, honeypot, and illiquid microcaps", async () => {
+    const BONK_MINT = CANONICAL_SOLANA_MINTS.bonk;
+    const JUP_MINT = CANONICAL_SOLANA_MINTS.jup;
+    const SOL_MINT = CANONICAL_SOLANA_MINTS.sol;
+    const FREEZE_MINT = "FreezeLowRiskMint11111111111111111111111111";
+    const MICRO_DOM_MINT = "MicroDomRiskMint111111111111111111111111111";
+
+    const mockFetch = (async (u: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(u);
+      if (init?.method === "POST") {
+        const req = JSON.parse(String(init.body));
+        const mint = req.params?.[0];
+        if (req.method === "getAccountInfo") {
+          const freeze = mint === FREEZE_MINT ? "FreezeAuth11111111111111111111111111111111" : null;
+          return new Response(JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: { value: { data: { parsed: { type: "mint", info: { decimals: 6, supply: "1000000000000", mintAuthority: null, freezeAuthority: freeze } } } } },
+          }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { value: [] } }), { status: 200 });
+      }
+      if (url.includes(`/tokens/${BONK_MINT}/pools`)) {
+        return new Response(JSON.stringify({
+          data: [
+            {
+              attributes: {
+                address: "BonkPool1", name: "Bonk / SOL", base_token_price_usd: "0.00001", fdv_usd: "167000000",
+                reserve_in_usd: "187500", volume_usd: { h24: "176000" },
+                transactions: { h24: { buys: 400, sells: 380, buyers: 160, sellers: 150 } },
+                price_change_percentage: { h1: "0.2", h24: "2.1" }, pool_created_at: "2023-01-01T00:00:00Z",
+              },
+              relationships: { base_token: { data: { id: `solana_${BONK_MINT}` } } },
+            },
+            {
+              attributes: {
+                address: "BonkPool2", name: "Bonk / USDC", base_token_price_usd: "0.00001", fdv_usd: "167000000",
+                reserve_in_usd: "380000", volume_usd: { h24: "420000" },
+                transactions: { h24: { buys: 500, sells: 490, buyers: 220, sellers: 210 } },
+                price_change_percentage: { h1: "0.2", h24: "2.1" }, pool_created_at: "2023-01-01T00:00:00Z",
+              },
+              relationships: { base_token: { data: { id: `solana_${BONK_MINT}` } } },
+            },
+          ],
+        }), { status: 200 });
+      }
+      if (url.includes(`/tokens/${BONK_MINT}/info`)) {
+        return new Response(JSON.stringify({
+          data: { attributes: { gt_score: 58.9, gt_verified: true, is_honeypot: "unknown", holders: { distribution_percentage: { top_10: "40.9" } } } },
+        }), { status: 200 });
+      }
+      if (url.includes(`/tokens/${JUP_MINT}/pools`)) {
+        return new Response(JSON.stringify({
+          data: [
+            {
+              attributes: {
+                address: "JupPool1", name: "JUP / SOL", base_token_price_usd: "1.00", fdv_usd: "1400000000",
+                reserve_in_usd: "1420000", volume_usd: { h24: "708000" },
+                transactions: { h24: { buys: 800, sells: 750, buyers: 300, sellers: 290 } },
+                price_change_percentage: { h1: "0.1", h24: "-1.2" }, pool_created_at: "2024-01-31T00:00:00Z",
+              },
+              relationships: { base_token: { data: { id: `solana_${JUP_MINT}` } } },
+            },
+            {
+              attributes: {
+                address: "JupPool2", name: "JUP / USDC", base_token_price_usd: "1.00", fdv_usd: "1400000000",
+                reserve_in_usd: "1650000", volume_usd: { h24: "2100000" },
+                transactions: { h24: { buys: 1400, sells: 1350, buyers: 600, sellers: 580 } },
+                price_change_percentage: { h1: "0.1", h24: "-1.2" }, pool_created_at: "2024-01-31T00:00:00Z",
+              },
+              relationships: { base_token: { data: { id: `solana_${JUP_MINT}` } } },
+            },
+          ],
+        }), { status: 200 });
+      }
+      if (url.includes(`/tokens/${JUP_MINT}/info`)) {
+        return new Response(JSON.stringify({
+          data: { attributes: { gt_score: 89.6, gt_verified: true, is_honeypot: "unknown", holders: { distribution_percentage: { top_10: "64.7" } } } },
+        }), { status: 200 });
+      }
+      if (url.includes(`/tokens/${SOL_MINT}/pools`)) {
+        return new Response(JSON.stringify({
+          data: [{
+            attributes: {
+              address: "SolPool1", name: "SOL / USDC", base_token_price_usd: "180.0", fdv_usd: "863000000",
+              reserve_in_usd: "14873192", volume_usd: { h24: "83122138" },
+              transactions: { h24: { buys: 4250, sells: 4250, buyers: 500, sellers: 500 } },
+              price_change_percentage: { h1: "0.3", h24: "1.5" }, pool_created_at: "2022-01-01T00:00:00Z",
+            },
+            relationships: { base_token: { data: { id: `solana_${SOL_MINT}` } } },
+          }],
+        }), { status: 200 });
+      }
+      if (url.includes(`/tokens/${SOL_MINT}/info`)) {
+        return new Response(JSON.stringify({
+          data: { attributes: { gt_score: 89.6, gt_verified: true, is_honeypot: "unknown", holders: { distribution_percentage: { top_10: "59.6" } } } },
+        }), { status: 200 });
+      }
+      if (url.includes("SolPool1/trades")) {
+        const rows: unknown[] = [
+          { attributes: { tx_from_address: "ArbMM1", kind: "buy", volume_in_usd: "57800" } },
+          { attributes: { tx_from_address: "ArbMM1", kind: "sell", volume_in_usd: "57800" } },
+        ];
+        for (let i = 0; i < 42; i++) {
+          rows.push({ attributes: { tx_from_address: `Organic${i}`, kind: i % 2 === 0 ? "buy" : "sell", volume_in_usd: "2000" } });
+        }
+        return new Response(JSON.stringify({ data: rows }), { status: 200 });
+      }
+      if (url.includes(`/tokens/${FREEZE_MINT}/pools`)) {
+        return new Response(JSON.stringify({
+          data: [{
+            attributes: {
+              address: "FreezePool1", name: "FRZ / USDC", base_token_price_usd: "1.00", fdv_usd: "2000000",
+              reserve_in_usd: "500000", volume_usd: { h24: "150000" },
+              transactions: { h24: { buys: 200, sells: 180, buyers: 120, sellers: 110 } },
+              price_change_percentage: { h1: "0.1", h24: "1.0" }, pool_created_at: "2024-01-01T00:00:00Z",
+            },
+            relationships: { base_token: { data: { id: `solana_${FREEZE_MINT}` } } },
+          }],
+        }), { status: 200 });
+      }
+      if (url.includes(`/tokens/${MICRO_DOM_MINT}/pools`)) {
+        return new Response(JSON.stringify({
+          data: [{
+            attributes: {
+              address: "MicroDomPool1", name: "DOM / SOL", base_token_price_usd: "0.10", fdv_usd: "25000000",
+              reserve_in_usd: "80000", volume_usd: { h24: "300000" },
+              transactions: { h24: { buys: 500, sells: 500, buyers: 50, sellers: 50 } },
+              price_change_percentage: { h1: "2.0", h24: "12.0" }, pool_created_at: "2024-06-01T00:00:00Z",
+            },
+            relationships: { base_token: { data: { id: `solana_${MICRO_DOM_MINT}` } } },
+          }],
+        }), { status: 200 });
+      }
+      if (url.includes("MicroDomPool1/trades")) {
+        return new Response(JSON.stringify({
+          data: [
+            { attributes: { tx_from_address: "WhaleBot1", kind: "buy", volume_in_usd: "60000" } },
+            { attributes: { tx_from_address: "Retail1", kind: "buy", volume_in_usd: "10000" } },
+            { attributes: { tx_from_address: "Retail2", kind: "sell", volume_in_usd: "10000" } },
+            { attributes: { tx_from_address: "Retail3", kind: "buy", volume_in_usd: "8000" } },
+            { attributes: { tx_from_address: "Retail4", kind: "sell", volume_in_usd: "6000" } },
+            { attributes: { tx_from_address: "Retail5", kind: "buy", volume_in_usd: "6000" } },
+          ],
+        }), { status: 200 });
+      }
+      return new Response("not found", { status: 404 });
+    }) as typeof fetch;
+
+    const s = new Sentinel({
+      cg: new CoinGeckoClient({ plan: "pro", apiKey: "PRO_K", fetchFn: mockFetch, dexFallback: false }),
+      rpc: new SolanaRpc("https://rpc.test", mockFetch),
+      jupiter: new JupiterClient({
+        fetchFn: jupiterFixtureFetch({
+          [BONK_MINT]: { priceUsd: 0.00001, liquidityUsd: 2_000_000 },
+          [JUP_MINT]: { priceUsd: 1.0, liquidityUsd: 5_000_000 },
+          [SOL_MINT]: { priceUsd: 180.0, liquidityUsd: 20_000_000 },
+          [FREEZE_MINT]: { priceUsd: 1.0, liquidityUsd: 2_000_000 },
+          [MICRO_DOM_MINT]: { priceUsd: 0.10, liquidityUsd: 2_000_000 },
+        }),
+      }),
+    });
+
+    const bonk = await s.checkSwapPrice("BONK", 2_500);
+    expect(bonk.level).toBe("LOW");
+    expect(bonk.verdict).toBe("SAFE");
+
+    const jup = await s.checkSwapPrice("JUP", 2_500);
+    expect(jup.level).toBe("LOW");
+    expect(jup.verdict).toBe("SAFE");
+
+    const sol = await s.checkSwapPrice("SOL", 2_500);
+    expect(sol.level).toBe("LOW");
+    expect(sol.verdict).toBe("SAFE");
+
+    // Hard authority flag (FREEZE_AUTH) still triggers WARN even when score is LOW (10/100)
+    const frz = await s.checkSwapPrice(FREEZE_MINT, 2_500);
+    expect(frz.level).toBe("LOW");
+    expect(frz.riskScore).toBe(10);
+    expect(frz.verdict).toBe("WARN");
+    expect(frz.reasons.some((r) => r.includes("FREEZE_AUTH"))).toBe(true);
+
+    // Illiquid microcap (< $1M) still catches FDV_LIQ_GAP, REPEAT_TRADERS, and WALLET_VOLUME_DOMINANCE -> WARN
+    const micro = await s.checkSwapPrice(MICRO_DOM_MINT, 2_500);
+    expect(micro.level).toBe("MEDIUM");
+    expect(micro.verdict).toBe("WARN");
+    expect(micro.reasons.some((r) => r.includes("FDV_LIQ_GAP"))).toBe(true);
+    expect(micro.reasons.some((r) => r.includes("WALLET_VOLUME_DOMINANCE"))).toBe(true);
+
+    // Low-score pool with WALLET_VOLUME_DOMINANCE (12/100 LOW) still triggers WARN via HARD_WARN_FLAG_CODES
+    const lowDomReport = scoreRisk(
+      {
+        address: "LowDomPool", name: "LOWDOM / USDC", mint: MICRO_DOM_MINT,
+        priceUsd: 1, fdvUsd: 500_000, marketCapUsd: 500_000, liquidityUsd: 250_000,
+        volume24hUsd: 200_000, buys24h: 100, sells24h: 100, buyers24h: 80, sellers24h: 80,
+        priceChange24hPct: 2, priceChange1hPct: 0.5, createdAt: "2024-01-01T00:00:00Z",
+      },
+      null,
+      Date.now(),
+      {
+        tradeForensics: {
+          sampledTrades: 20, uniqueWallets: 10, buyCount: 10, sellCount: 10,
+          buyVolumeUsd: 100_000, sellVolumeUsd: 100_000, netOrderFlowUsd: 0,
+          pingPongWallets: 0, pingPongVolumeSharePct: 0, netFlowRatio: 0,
+          topWalletAddress: "Whale1", topWalletVolumeSharePct: 55, anomalousTrades: 0, sampleTxHash: null,
+        },
+      },
+    );
+    expect(lowDomReport.level).toBe("LOW");
+    expect(lowDomReport.flags.map((f) => f.code)).toContain("WALLET_VOLUME_DOMINANCE");
+
+    // Low-GT-score or unverified $1M pool never qualifies for isInstitutionalPool relaxation
+    const fakeDeepReport = scoreRisk(
+      {
+        address: "FakeDeepPool", name: "FAKEDEEP / USDC", mint: MICRO_DOM_MINT,
+        priceUsd: 1, fdvUsd: 10_000_000, marketCapUsd: 10_000_000, liquidityUsd: 1_200_000,
+        volume24hUsd: 1_500_000, buys24h: 500, sells24h: 500, buyers24h: 40, sellers24h: 40,
+        priceChange24hPct: 1, priceChange1hPct: 0, createdAt: "2024-01-01T00:00:00Z",
+      },
+      null,
+      Date.now(),
+      {
+        tokenIntel: {
+          mint: MICRO_DOM_MINT, name: "FakeDeep", symbol: "FAKE", coingeckoCoinId: null,
+          gtScore: 30, gtVerified: false, isHoneypot: "no", developerAddress: null, developerHoldingPct: null,
+          holdersCount: 100, holdersTop10Pct: 40, holdersRestPct: 60, websites: [], twitterHandle: null,
+          telegramHandle: null, discordUrl: null, categories: [], launchpad: null,
+        },
+        tradeForensics: {
+          sampledTrades: 50, uniqueWallets: 20, buyCount: 25, sellCount: 25,
+          buyVolumeUsd: 500_000, sellVolumeUsd: 500_000, netOrderFlowUsd: 0,
+          pingPongWallets: 0, pingPongVolumeSharePct: 0, netFlowRatio: 0,
+          topWalletAddress: "Whale1", topWalletVolumeSharePct: 60, anomalousTrades: 0, sampleTxHash: null,
+        },
+      },
+    );
+    expect(fakeDeepReport.flags.map((f) => f.code)).toEqual(
+      expect.arrayContaining(["REPEAT_TRADERS", "WALLET_VOLUME_DOMINANCE", "LOW_GT_SCORE"]),
+    );
+
+    // Both RPC mintInfo and CoinGecko tokenIntel unavailable -> never return SAFE (WARN)
+    const unverifiedFetch = (async (u: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(u);
+      if (init?.method === "POST") return new Response("rpc error", { status: 503 });
+      if (url.includes(`/tokens/${JUP_MINT}/pools`)) {
+        return new Response(JSON.stringify({
+          data: [{
+            attributes: {
+              address: "UnverPool1", name: "UNVER / USDC", base_token_price_usd: "1.00", fdv_usd: "500000",
+              reserve_in_usd: "500000", volume_usd: { h24: "200000" },
+              transactions: { h24: { buys: 200, sells: 190, buyers: 100, sellers: 95 } },
+              price_change_percentage: { h1: "0.1", h24: "1.0" }, pool_created_at: "2024-01-01T00:00:00Z",
+            },
+            relationships: { base_token: { data: { id: `solana_${JUP_MINT}` } } },
+          }],
+        }), { status: 200 });
+      }
+      return new Response("not found", { status: 404 });
+    }) as typeof fetch;
+    const unverSentinel = new Sentinel({
+      cg: new CoinGeckoClient({ plan: "pro", apiKey: "PRO_K", fetchFn: unverifiedFetch, dexFallback: false }),
+      rpc: new SolanaRpc("https://rpc.test", unverifiedFetch),
+      jupiter: new JupiterClient({ fetchFn: jupiterFixtureFetch({ [JUP_MINT]: { priceUsd: 1.0, liquidityUsd: 2_000_000 } }) }),
+    });
+    const unverReport = await unverSentinel.checkSwapPrice(JUP_MINT, 2_500);
+    expect(unverReport.verdict).toBe("WARN");
+    expect(unverReport.reasons.some((r) => r.includes("both unavailable"))).toBe(true);
+
+    // Critically thin pool (< $5,000 liquidity) -> BLOCK even if score < 70 and gap <= 150 bps
+    const thinCritFetch = (async (u: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(u);
+      if (init?.method === "POST") {
+        const req = JSON.parse(String(init.body));
+        if (req.method === "getAccountInfo") {
+          return new Response(JSON.stringify({
+            jsonrpc: "2.0", id: 1,
+            result: { value: { data: { parsed: { type: "mint", info: { decimals: 6, supply: "1000000", mintAuthority: null, freezeAuthority: null } } } } },
+          }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { value: [] } }), { status: 200 });
+      }
+      if (url.includes(`/tokens/${JUP_MINT}/pools`)) {
+        return new Response(JSON.stringify({
+          data: [{
+            attributes: {
+              address: "CritThinPool", name: "THIN / USDC", base_token_price_usd: "1.00", fdv_usd: "50000",
+              reserve_in_usd: "3500", volume_usd: { h24: "12000" },
+              transactions: { h24: { buys: 40, sells: 35, buyers: 25, sellers: 20 } },
+              price_change_percentage: { h1: "0.1", h24: "1.0" }, pool_created_at: "2024-01-01T00:00:00Z",
+            },
+            relationships: { base_token: { data: { id: `solana_${JUP_MINT}` } } },
+          }],
+        }), { status: 200 });
+      }
+      return new Response("not found", { status: 404 });
+    }) as typeof fetch;
+    const thinCritSentinel = new Sentinel({
+      cg: new CoinGeckoClient({ plan: "pro", apiKey: "PRO_K", fetchFn: thinCritFetch, dexFallback: false }),
+      rpc: new SolanaRpc("https://rpc.test", thinCritFetch),
+      jupiter: new JupiterClient({ fetchFn: jupiterFixtureFetch({ [JUP_MINT]: { priceUsd: 1.0, liquidityUsd: 2_000_000 } }) }),
+    });
+    const thinCritReport = await thinCritSentinel.checkSwapPrice(JUP_MINT, 2_500);
+    expect(thinCritReport.verdict).toBe("BLOCK");
+    expect(thinCritReport.reasons.some((r) => r.includes("critically thin"))).toBe(true);
+
+    // Institutional pool ($2M liq, $2M vol, gtVerified=true) still catches extreme repeat-trader (>20) & dominance (>80%) -> WARN
+    const instExtremeFetch = (async (u: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(u);
+      if (init?.method === "POST") {
+        const req = JSON.parse(String(init.body));
+        if (req.method === "getAccountInfo") {
+          return new Response(JSON.stringify({
+            jsonrpc: "2.0", id: 1,
+            result: { value: { data: { parsed: { type: "mint", info: { decimals: 6, supply: "1000000", mintAuthority: null, freezeAuthority: null } } } } },
+          }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { value: [] } }), { status: 200 });
+      }
+      if (url.includes(`/tokens/${JUP_MINT}/pools`)) {
+        return new Response(JSON.stringify({
+          data: [{
+            attributes: {
+              address: "InstExtPool", name: "INSTEXT / USDC", base_token_price_usd: "1.00", fdv_usd: "10000000",
+              reserve_in_usd: "2000000", volume_usd: { h24: "2000000" },
+              transactions: { h24: { buys: 1250, sells: 1250, buyers: 50, sellers: 50 } }, // 25 trades/trader > 20
+              price_change_percentage: { h1: "0.2", h24: "2.0" }, pool_created_at: "2024-01-01T00:00:00Z",
+            },
+            relationships: { base_token: { data: { id: `solana_${JUP_MINT}` } } },
+          }],
+        }), { status: 200 });
+      }
+      if (url.includes(`/tokens/${JUP_MINT}/info`)) {
+        return new Response(JSON.stringify({
+          data: { attributes: { gt_score: 85, gt_verified: true, is_honeypot: "no", holders: { distribution_percentage: { top_10: "40" } } } },
+        }), { status: 200 });
+      }
+      if (url.includes("InstExtPool/trades")) {
+        return new Response(JSON.stringify({
+          data: [
+            { attributes: { tx_from_address: "DominantWhale", kind: "buy", volume_in_usd: "85000" } },
+            { attributes: { tx_from_address: "Other1", kind: "sell", volume_in_usd: "3000" } },
+            { attributes: { tx_from_address: "Other2", kind: "buy", volume_in_usd: "3000" } },
+            { attributes: { tx_from_address: "Other3", kind: "sell", volume_in_usd: "3000" } },
+            { attributes: { tx_from_address: "Other4", kind: "buy", volume_in_usd: "3000" } },
+            { attributes: { tx_from_address: "Other5", kind: "sell", volume_in_usd: "3000" } },
+          ],
+        }), { status: 200 });
+      }
+      return new Response("not found", { status: 404 });
+    }) as typeof fetch;
+    const instExtSentinel = new Sentinel({
+      cg: new CoinGeckoClient({ plan: "pro", apiKey: "PRO_K", fetchFn: instExtremeFetch, dexFallback: false }),
+      rpc: new SolanaRpc("https://rpc.test", instExtremeFetch),
+      jupiter: new JupiterClient({ fetchFn: jupiterFixtureFetch({ [JUP_MINT]: { priceUsd: 1.0, liquidityUsd: 5_000_000 } }) }),
+    });
+    const instExtReport = await instExtSentinel.checkSwapPrice(JUP_MINT, 2_500);
+    expect(instExtReport.level).toBe("MEDIUM");
+    expect(instExtReport.verdict).toBe("WARN");
+    expect(instExtReport.reasons.some((r) => r.includes("REPEAT_TRADERS") && r.includes("WALLET_VOLUME_DOMINANCE"))).toBe(true);
   });
 });

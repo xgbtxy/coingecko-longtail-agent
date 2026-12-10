@@ -684,6 +684,17 @@ export class Sentinel {
       forceBlock = true;
       reasons.push("BLOCK: Address is not a valid SPL token mint on Solana Mainnet.");
     }
+    if (!mintInfo && !tokenIntel) {
+      forceWarn = true;
+      reasons.push("WARN: On-chain SPL mint verification and CoinGecko token intel are both unavailable; verify mint authorities manually.");
+    } else if (tokenIntel && !tokenIntel.gtVerified && (tokenIntel.gtScore === null || tokenIntel.gtScore < 50)) {
+      forceWarn = true;
+      reasons.push(`WARN: CoinGecko token profile is unverified (gt_verified=false, gt_score=${tokenIntel.gtScore !== null ? tokenIntel.gtScore.toFixed(1) : "n/a"}).`);
+    }
+    if (pool && pool.liquidityUsd < 5_000) {
+      forceBlock = true;
+      reasons.push(`BLOCK: Pool liquidity is critically thin ($${pool.liquidityUsd.toFixed(0)} < $5,000); exit risk is extreme.`);
+    }
     if (risk?.level === "CRITICAL") {
       forceBlock = true;
       reasons.push(`BLOCK: Structural risk level is CRITICAL (${risk.score}/100: ${risk.flags.slice(0, 4).map((f) => f.code).join(", ")}).`);
@@ -709,15 +720,37 @@ export class Sentinel {
       reasons.push(`WARN: Jupiter reported price impact ${priceImpactPct.toFixed(2)}% exceeds 1.50% caution threshold.`);
     }
 
+    // Hard authority, honeypot, extreme holder concentration (>70%), and severe manipulation flags force WARN even when total score < 20 (LOW).
+    // Soft blue-chip ratios (e.g. FDV_LIQ_GAP, TOP10_MED) only warn if total risk reaches MEDIUM/HIGH (>= 20).
+    const HARD_WARN_FLAG_CODES = new Set([
+      "MINT_AUTH",
+      "FREEZE_AUTH",
+      "HONEYPOT_FLAGGED",
+      "NOT_A_MINT",
+      "DEV_HOLDING_HIGH",
+      "TOP10_HOLDERS",
+      "LIQ_CRITICAL",
+      "WASH_VOLUME",
+      "WALLET_VOLUME_DOMINANCE",
+      "PARABOLIC",
+    ]);
+    const hardFlags = (risk?.flags ?? []).filter(
+      (f) =>
+        HARD_WARN_FLAG_CODES.has(f.code)
+        || ((f.code === "PING_PONG_WASH" || f.code === "IMBALANCE") && f.severity === "high"),
+    );
     const elevatedFlags = (risk?.flags ?? []).filter((f) => f.severity === "high" || f.severity === "medium");
-    if (risk && risk.level !== "CRITICAL" && (risk.level === "HIGH" || risk.level === "MEDIUM" || elevatedFlags.length > 0)) {
+    if (risk && risk.level !== "CRITICAL" && (risk.level === "HIGH" || risk.level === "MEDIUM" || hardFlags.length > 0)) {
       forceWarn = true;
-      reasons.push(`WARN: Structural risk is ${risk.level} (${risk.score}/100) with flags: ${elevatedFlags.map((f) => f.code).join(", ")}.`);
+      const shownFlags = (risk.level === "HIGH" || risk.level === "MEDIUM" ? elevatedFlags : hardFlags)
+        .map((f) => f.code)
+        .join(", ");
+      reasons.push(`WARN: Structural risk is ${risk.level} (${risk.score}/100)${shownFlags ? ` with flags: ${shownFlags}` : ""}.`);
     }
 
     const verdict: PriceCheckVerdict = forceBlock ? "BLOCK" : forceWarn ? "WARN" : "SAFE";
     if (verdict === "SAFE") {
-      reasons.push("SAFE: LOW structural risk, non-honeypot CoinGecko intel, and tight Jupiter USDC price execution.");
+      reasons.push("SAFE: Verified LOW structural risk, non-honeypot telemetry, and tight Jupiter USDC price execution.");
     }
 
     const citations: Citation[] = [

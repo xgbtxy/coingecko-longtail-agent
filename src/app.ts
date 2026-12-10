@@ -6,7 +6,7 @@ import { MEMO_PROGRAM_ID } from "./memo.js";
 import { buildUnsignedMemoTransaction, bytesEqual, decodeSolanaPubkey } from "./solana-tx.js";
 import { normalizePriceUsdc, paymentRequiredResponse, settlementFailedResponse, settlePayment, SOLANA_MAINNET, verifyPaymentDetailed, type X402Config } from "./x402.js";
 
-export const VERSION = "0.5.0";
+export const VERSION = "0.5.1";
 
 const SUPPORTED_MCP_VERSIONS = new Set(["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]);
 const DEFAULT_MCP_VERSION = "2025-06-18";
@@ -307,7 +307,7 @@ function buildLlmsTxt(origin: string, payTo: string, priceUsdc: number): string 
     `- \`GET ${origin}/.well-known/x402\` — Machine-readable x402 v2 service & payment discovery metadata.`,
     `- \`GET ${origin}/openapi.json\` — OpenAPI 3.1 specification (x402scan compatible).`,
     `- \`GET ${origin}/health\` — Service health & attribution probe.`,
-    `  (Append \`?demo=1\` to \`/scan\`, \`/analyze\`, \`/why-moved\`, \`/price-check\`, \`/compare\`, \`/api/actions/attest\`, or \`/premium/analyze\` for deterministic offline fixture responses.)`,
+    `  (Append \`?demo=1\` to \`/scan\`, \`/analyze\`, \`/why-moved\`, \`/price-check\`, \`/compare\`, \`/api/actions/attest\`, \`/api/actions/price-check\`, or \`/premium/analyze\` for deterministic offline fixture responses.)`,
     "",
     "## MCP Tools (`POST /mcp` — 5 Read-Only Annotated Tools)",
     "- `scan_longtail` — `{ limit?: number, mode?: 'all'|'new'|'trending'|'megafilter', minReserveUsd?: number, minVolume24hUsd?: number, sort?: string }`: Rank Solana pools via CoinGecko Pro megafilter or new/trending feeds.",
@@ -687,7 +687,7 @@ function renderScanView(j){
   selectedMints=new Set();
   let h='';
   if(j.fallbackNotice)h+='<div class="card" style="border-color:#f5c542;color:#f5c542">'+esc(j.fallbackNotice)+'</div>';
-  h+='<div class="card"><h2><span>Solana Long-Tail Pool Scan ('+rs.length+' pools)'+(j.dataSource?' <span class="badge">'+esc(j.dataSource)+'</span>':'')+'</span><div style="display:flex;gap:8px;align-items:center"><button id="pickTop3" type="button">Select Top 3</button><button id="compareSelectedBtn" class="btn-warn" type="button" disabled>Compare Selected (0/4)</button></div></h2>';
+  h+='<div class="card"><h2><span>Solana Long-Tail Pool Scan ('+rs.length+' pools)'+(j.dataSource?' <span class="badge">'+esc(j.dataSource)+'</span>':'')+(j.mode==='megafilter'?' <span class="badge attr">Pro /onchain/pools/megafilter</span>':(j.mode?' <span class="badge">mode: '+esc(j.mode)+'</span>':''))+'</span><div style="display:flex;gap:8px;align-items:center"><button id="pickTop3" type="button">Select Top 3</button><button id="compareSelectedBtn" class="btn-warn" type="button" disabled>Compare Selected (0/4)</button></div></h2>';
   h+='<div style="color:#88a0b8;font-size:12px;margin-bottom:8px">Check 2 to 4 pools below and click <b>Compare Selected</b> to run side-by-side 3-tier Jupiter exit-liquidity comparison.</div>';
   h+='<div style="overflow-x:auto"><table><thead><tr><th>Pick</th><th>Pool</th><th>Risk Level</th><th>Anomaly</th><th>Paper Liq</th><th>24h Vol</th><th>24h &Delta;</th><th>Opportunity</th><th>Action</th></tr></thead><tbody>';
   rs.forEach(function(r){
@@ -704,7 +704,7 @@ function renderScanView(j){
     h+='<td><b>'+r.opportunity+'</b>/100</td>';
     h+='<td style="display:flex;gap:5px;flex-wrap:wrap"><button type="button" class="row-analyze" data-mint="'+esc(r.mint)+'">Analyze</button><button type="button" class="row-gate btn-warn" data-mint="'+esc(r.mint)+'">Swap Gate</button></td></tr>';
   });
-  h+='</tbody></table></div></div>'+renderMcpCard();
+  h+='</tbody></table></div></div>'+renderCitationsCard(j.citations)+renderMcpCard();
   vis.innerHTML=h;bindCopyButtons(vis);
   const cmpBtn=document.getElementById('compareSelectedBtn');
   const syncChk=function(){
@@ -760,7 +760,7 @@ function renderCompareView(j){
     h+='<td>'+esc((r.topFlags||[]).join(', ')||'none')+'</td>';
     h+='<td><button type="button" class="row-analyze" data-mint="'+esc(r.mint)+'">Deep Dive</button></td></tr>';
   });
-  h+='</tbody></table></div></div>'+renderMcpCard();
+  h+='</tbody></table></div></div>'+renderCitationsCard(j.citations)+renderMcpCard();
   vis.innerHTML=h;bindCopyButtons(vis);
   vis.querySelectorAll('.row-analyze').forEach(function(b){
     b.onclick=function(){const m=b.getAttribute('data-mint');q.value=m;run('/analyze?q='+encodeURIComponent(m))};
@@ -842,7 +842,7 @@ async function runBlinkPreview(kind){
     let h='<div class="card" style="border-color:rgba(46,229,157,.55)"><h2><span>Solana Actions &amp; Blinks v2 Inspector (Zero Server Private Keys)</span><span class="badge attr">Data by CoinGecko API</span></h2>';
     h+='<div class="row" style="margin-bottom:10px"><button type="button" id="blinkModeAttest" class="'+(mode==='attest'?'btn-cta':'')+'">Action 1: Risk Audit Proof (/api/actions/attest)</button><button type="button" id="blinkModeGate" class="'+(mode==='price-check'?'btn-warn':'')+'">Action 2: Swap-Gate Proof (/api/actions/price-check)</button></div>';
     h+='<div style="display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap;margin-bottom:12px"><img src="/icon.svg" alt="Sentinel Action Icon" width="76" height="76" style="border-radius:10px;border:1px solid #25384d;background:#080d14"><div style="flex:1;min-width:240px"><div style="font-size:15px;font-weight:700;color:#2ee59d;margin-bottom:4px">'+esc(actJson.title||'Solana Action')+'</div><div style="color:#dce7f3;font-size:12.5px;margin-bottom:8px">'+esc(actJson.description||actJson.message||'')+'</div><div style="display:flex;gap:8px;flex-wrap:wrap"><span class="badge badge-green">X-Action-Version: '+esc(hdrVer)+'</span><span class="badge">Chain: '+esc(hdrChain)+'</span></div></div></div>';
-    h+='<div class="kpis" style="margin-bottom:12px"><div class="kpi"><div class="k">Root Discovery</div><div class="v" style="font-size:12px"><a href="/actions.json" target="_blank" style="color:#7cc6f5">/actions.json</a> ('+((rulesJson.rules||[]).length)+' rules)</div></div><div class="kpi"><div class="k">Action Endpoint</div><div class="v" style="font-size:11.5px"><code>'+esc(actPath)+'</code></div></div><div class="kpi"><div class="k">dial.to Blink Unfurl</div><div class="v" style="font-size:12px"><a href="'+esc(dialUrl)+'" target="_blank" rel="noopener noreferrer" style="color:#2ee59d">Open in dial.to</a></div></div></div>';
+    h+='<div class="kpis" style="margin-bottom:12px"><div class="kpi"><div class="k">Root Discovery</div><div class="v" style="font-size:12px"><a href="/actions.json" target="_blank" rel="noopener noreferrer" style="color:#7cc6f5">/actions.json</a> ('+((rulesJson.rules||[]).length)+' rules)</div></div><div class="kpi"><div class="k">Action Endpoint</div><div class="v" style="font-size:11.5px"><code>'+esc(actPath)+'</code></div></div><div class="kpi"><div class="k">dial.to Blink Unfurl</div><div class="v" style="font-size:12px"><a href="'+esc(dialUrl)+'" target="_blank" rel="noopener noreferrer" style="color:#2ee59d">Open in dial.to</a></div><div style="font-size:10.5px;color:#f5c542;margin-top:3px">Unregistered dev domain may show Dialect notice; use the 1-Click Unsigned Tx Builder below.</div></div></div>';
     h+='<div style="margin-bottom:10px"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px"><span style="font-size:12px;color:#88a0b8">Shareable Blink URL (dial.to)</span><button type="button" data-copy="'+esc(dialUrl)+'">Copy Blink URL</button></div><div class="codebox">'+esc(dialUrl)+'</div></div>';
     h+='<div style="background:#090e15;border:1px solid #1e2f42;border-radius:6px;padding:10px;margin-bottom:10px"><div style="font-size:12px;color:#f5c542;font-weight:700;margin-bottom:6px">1-CLICK UNSIGNED SOLANA LEGACY TX BUILDER (POST '+esc(actPath)+')</div>';
     h+='<div class="row" style="margin-bottom:6px"><input id="blinkAcct" type="text" value="BZzBzvG71psSKW9GHovEQvdhoF6hRNVJe6yWEyjYP1k3" placeholder="Fee-payer Base58 Solana public key (32 bytes)"><button id="btnBuildUnsignedTx" class="btn-cta" type="button">Build Unsigned Memo v2 Tx</button></div>';
@@ -1360,7 +1360,7 @@ export async function handleWeb(req: Request, o: ServerOpts): Promise<Response> 
           version: VERSION,
           description: `${ATTRIBUTION} — Autonomous Solana due-diligence, CoinGecko Analyst Pro Megafilter, Pre-Trade Swap Price-Check Gate, Solana Actions/Blinks v2 & Solana USDC x402 v2 server.`,
           "x-guidance":
-            "Use GET /scan?mode=megafilter, GET /analyze?q=<mint>, GET /why-moved?q=<mint>, GET /price-check?q=<mint>&amountUsd=1000, or GET /compare?q=<m1>,<m2> for free cited Solana analytics (Data by CoinGecko API); GET/POST /api/actions/attest?q=<mint> for unsigned Solana Actions/Blinks v2 Memo v2 transactions; GET /premium/analyze?q=<mint> ($0.02 Solana USDC via x402 v2) for full dossiers; or connect MCP clients to POST /mcp.",
+            "Use GET /scan?mode=megafilter, GET /analyze?q=<mint>, GET /why-moved?q=<mint>, GET /price-check?q=<mint>&amountUsd=1000, or GET /compare?q=<m1>,<m2> for free cited Solana analytics (Data by CoinGecko API); GET/POST /api/actions/attest?q=<mint> & GET/POST /api/actions/price-check?q=<mint>&amountUsd=2500 for unsigned Solana Actions/Blinks v2 Memo v2 transactions; GET /premium/analyze?q=<mint> ($0.02 Solana USDC via x402 v2) for full dossiers; or connect MCP clients to POST /mcp.",
           contact: { email: "xgbtxy@users.noreply.github.com" },
         },
         servers: [{ url: u.origin }],

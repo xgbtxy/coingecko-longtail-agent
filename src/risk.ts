@@ -54,11 +54,23 @@ export function scoreRisk(
   else if (liq < 25_000) add("LIQ_THIN", "medium", `Thin liquidity $${liq.toFixed(0)}`, 18);
   else if (liq < 100_000) add("LIQ_LOW", "low", `Modest liquidity $${liq.toFixed(0)}`, 6);
 
+  const intel = extra?.tokenIntel ?? null;
+  const hasVerifiedIntel =
+    intel !== null
+    && intel.isHoneypot !== "yes"
+    && (intel.gtVerified || (intel.gtScore !== null && intel.gtScore >= 60));
+  const isInstitutionalPool =
+    liq >= 1_000_000
+    && pool.volume24hUsd >= 500_000
+    && hasVerifiedIntel;
+
   const fdv = pool.fdvUsd ?? pool.marketCapUsd;
   const effFdvLiq = Math.max(liq, extra?.totalIndexedLiquidityUsd ?? 0);
   const liqFdv = fdv && fdv > 0 ? effFdvLiq / fdv : null;
-  if (liqFdv !== null && liqFdv < 0.005) add("FDV_LIQ_GAP", "high", `Liquidity is ${(liqFdv * 100).toFixed(2)}% of FDV - price easily manipulated`, 15);
-  else if (liqFdv !== null && liqFdv < 0.02) add("FDV_LIQ_LOW", "medium", `Liquidity is ${(liqFdv * 100).toFixed(2)}% of FDV`, 8);
+  if (liqFdv !== null && !isInstitutionalPool) {
+    if (liqFdv < 0.005) add("FDV_LIQ_GAP", "high", `Liquidity is ${(liqFdv * 100).toFixed(2)}% of FDV - price easily manipulated`, 15);
+    else if (liqFdv < 0.02) add("FDV_LIQ_LOW", "medium", `Liquidity is ${(liqFdv * 100).toFixed(2)}% of FDV`, 8);
+  }
 
   const volLiq = liq > 0 ? pool.volume24hUsd / liq : null;
   const trades = pool.buys24h + pool.sells24h;
@@ -67,7 +79,8 @@ export function scoreRisk(
   let anomaly = 0;
   if (volLiq !== null && volLiq > 30) { anomaly += 40; add("WASH_VOLUME", "high", `24h volume is ${volLiq.toFixed(0)}x liquidity - likely wash trading`, 15); }
   else if (volLiq !== null && volLiq > 10) { anomaly += 20; add("HIGH_TURNOVER", "medium", `24h volume is ${volLiq.toFixed(1)}x liquidity`, 7); }
-  if (tradesPerTrader !== null && tradesPerTrader > 8) { anomaly += 30; add("REPEAT_TRADERS", "medium", `${tradesPerTrader.toFixed(1)} trades per unique trader - bot-like activity`, 8); }
+  const repeatThreshold = isInstitutionalPool ? 20 : 8;
+  if (tradesPerTrader !== null && tradesPerTrader > repeatThreshold) { anomaly += 30; add("REPEAT_TRADERS", "medium", `${tradesPerTrader.toFixed(1)} trades per unique trader - bot-like activity`, 8); }
 
   const buyShare = trades > 0 ? pool.buys24h / trades : null;
   if (buyShare !== null && trades >= 50 && (buyShare > 0.85 || buyShare < 0.15)) {
@@ -100,7 +113,6 @@ export function scoreRisk(
     }
   }
 
-  const intel = extra?.tokenIntel ?? null;
   // Fallback to CoinGecko Pro top-10 holder % when public Solana RPC blocks getTokenLargestAccounts (403/429)
   if ((!mint || mint.top10Pct === null) && intel?.holdersTop10Pct !== null && intel?.holdersTop10Pct !== undefined) {
     if (intel.holdersTop10Pct > 70) add("TOP10_HOLDERS", "high", `Top 10 holders own ${intel.holdersTop10Pct.toFixed(1)}% (CoinGecko Onchain)`, 12);
@@ -139,7 +151,8 @@ export function scoreRisk(
       anomaly += 12;
       add("PING_PONG_WASH", "medium", `${tf.pingPongWallets} wallet(s) executed round-trip buy+sell swaps in recent window (${tf.sampledTrades} sampled trades)`, 7);
     }
-    if (tf.topWalletVolumeSharePct !== null && tf.sampledTrades >= 6 && tf.topWalletVolumeSharePct > 45) {
+    const domThreshold = isInstitutionalPool ? 80 : 45;
+    if (tf.topWalletVolumeSharePct !== null && tf.sampledTrades >= 6 && tf.topWalletVolumeSharePct > domThreshold) {
       anomaly += 20;
       add("WALLET_VOLUME_DOMINANCE", "high", `Single trader wallet accounts for ${tf.topWalletVolumeSharePct.toFixed(1)}% of recent swap volume`, 12);
     }
