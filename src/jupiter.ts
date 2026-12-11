@@ -50,14 +50,18 @@ export class JupiterClient {
     }
     const dec = Number.isInteger(decimals) && decimals >= 0 && decimals <= 18 ? decimals : 6;
     const scale = 10 ** dec;
+    const oneUnitUsd = priceUsd / scale;
     const rawFloat = (sellUsd / priceUsd) * scale;
     if (!Number.isFinite(rawFloat) || rawFloat < 0 || rawFloat > Number(SPL_U64_MAX)) {
       return { ...base, error: "invalid swap amount" };
     }
-    const rawAmount = Math.floor(rawFloat);
+    const rawAmount = oneUnitUsd <= 0.01 && rawFloat >= 1 ? Math.ceil(rawFloat) : Math.floor(rawFloat);
+    if (rawAmount < 1) {
+      return { ...base, error: "swap size below 1 base token unit" };
+    }
     let amount: bigint;
     try {
-      amount = BigInt(Math.max(1, rawAmount));
+      amount = BigInt(rawAmount);
     } catch {
       return { ...base, error: "invalid swap amount" };
     }
@@ -73,14 +77,32 @@ export class JupiterClient {
     const t = setTimeout(() => ctl.abort(), this.timeoutMs);
     try {
       const res = await this.f(url, { signal: ctl.signal, headers: { accept: "application/json" } });
-      if (!res.ok) return { ...base, inAmountRaw, tokenAmountSold, endpoint, error: `HTTP ${res.status}` }; // 400/404 = no route
+      if (!res.ok) {
+        let errDetail = "";
+        try {
+          const errJson = (await res.json()) as { errorCode?: string; error?: string; message?: string };
+          if (typeof errJson?.errorCode === "string" && errJson.errorCode) errDetail = errJson.errorCode;
+          else if (typeof errJson?.error === "string" && errJson.error) errDetail = errJson.error;
+          else if (typeof errJson?.message === "string" && errJson.message) errDetail = errJson.message;
+        } catch {
+          if (res.status === 400) errDetail = "non-json error";
+        }
+        return {
+          ...base,
+          inAmountRaw,
+          tokenAmountSold,
+          endpoint,
+          error: errDetail ? `HTTP ${res.status} (${errDetail})` : `HTTP ${res.status}`,
+        };
+      }
       const j = (await res.json()) as { outAmount?: string; priceImpactPct?: string; error?: string };
       if (!j.outAmount) return { ...base, inAmountRaw, tokenAmountSold, endpoint, error: j.error ?? "no route" };
       const outUsd = Number(j.outAmount) / 1e6;
       if (!Number.isFinite(outUsd) || outUsd < 0) {
         return { ...base, inAmountRaw, tokenAmountSold, endpoint, error: "invalid quote amount" };
       }
-      const slippagePct = Math.max(0, (1 - outUsd / sellUsd) * 100);
+      const expectedOutUsd = tokenAmountSold > 0 ? tokenAmountSold * priceUsd : sellUsd;
+      const slippagePct = expectedOutUsd > 0 ? Math.max(0, (1 - outUsd / expectedOutUsd) * 100) : 0;
       const pi = j.priceImpactPct !== undefined ? Number(j.priceImpactPct) * 100 : null;
       const execPriceUsd = tokenAmountSold > 0 ? outUsd / tokenAmountSold : null;
       return {
@@ -102,6 +124,7 @@ export class JupiterClient {
 
   private async probe(mint: string, decimals: number, priceUsd: number, sellUsd: number): Promise<ExitProbe> {
     const q = await this.quoteSwapToUsdc(mint, decimals, priceUsd, sellUsd);
+    const actualSellUsd = q.tokenAmountSold !== null ? q.tokenAmountSold * priceUsd : null;
     return {
       sellUsd: q.sellUsd,
       route: q.route,
@@ -109,6 +132,7 @@ export class JupiterClient {
       slippagePct: q.slippagePct,
       priceImpactPct: q.priceImpactPct,
       error: q.error,
+      ...(actualSellUsd !== null && Number.isFinite(actualSellUsd) ? { actualSellUsd } : {}),
     };
   }
 
@@ -119,14 +143,30 @@ export class JupiterClient {
   }
 }
 
+function isNoRouteError(err: string | null): boolean {
+  if (!err) return false;
+  if (/COULD_NOT_FIND_ANY_ROUTE|ROUTE_NOT_FOUND|TOKEN_NOT_TRADABLE|\bno route\b/i.test(err)) return true;
+  return err === "HTTP 400";
+}
+
 export function summarizeExit(probes: ExitProbe[], paperLiquidityUsd?: number | null): ExitLiquidity {
   const routed = probes.filter((p) => p.route);
   const worst = routed.reduce((m, p) => Math.max(m, p.slippagePct ?? 0), 0);
-  const allFailedNetwork = probes.length > 0 && probes.every((p) => !p.route && p.error !== null && !/^HTTP 4|no route|COULD_NOT/i.test(p.error));
-  const status: ExitLiquidity["status"] = allFailedNetwork ? "unavailable" : routed.length === 0 ? "no_route" : worst > SLIPPAGE_FLAG_PCT ? "illiquid" : "ok";
+  const allNoRoute = probes.length > 0 && probes.every((p) => !p.route && isNoRouteError(p.error));
+  const status: ExitLiquidity["status"] = routed.length > 0
+    ? worst > SLIPPAGE_FLAG_PCT ? "illiquid" : "ok"
+    : allNoRoute ? "no_route" : "unavailable";
   const maxSafeExitUsd = status === "unavailable"
     ? null
-    : routed.filter((p) => (p.slippagePct ?? 100) <= SLIPPAGE_FLAG_PCT).reduce((m, p) => Math.max(m, p.sellUsd), 0);
+    : routed
+        .filter((p) => (p.slippagePct ?? 100) <= SLIPPAGE_FLAG_PCT)
+        .reduce((m, p) => {
+          const verifiedUsd =
+            p.actualSellUsd !== undefined && p.actualSellUsd !== null
+              ? Math.min(p.sellUsd, p.actualSellUsd)
+              : p.sellUsd;
+          return Math.max(m, verifiedUsd);
+        }, 0);
 
   let impliedRealLiquidityUsd: number | null = null;
   let paperVsRealRatio: number | null = null;

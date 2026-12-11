@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import type { AddressInfo } from "node:net";
 import { CoinGeckoClient, normalizeHoneypot, parseOhlcvCandles, parsePool, parseTokenIntel, parseTradeForensics } from "../src/coingecko.js";
 import { SolanaRpc, isSolanaAddress } from "../src/solana.js";
-import { Sentinel, synthesizeWhyItMoved } from "../src/agent.js";
+import { Sentinel, synthesizeWhyItMoved, buildCitations } from "../src/agent.js";
 import { scoreRisk, classifyPingPongWash } from "../src/risk.js";
 import { fixtureFetch, FIXTURE_BLOCKHASH, FIXTURE_MINTS } from "../src/fixtures.js";
 import {
@@ -2566,5 +2566,401 @@ describe("v0.5.0 CoinGecko Pro Megafilter, Pre-Trade Swap Price-Check Gate & Sol
     expect(instExtReport.level).toBe("MEDIUM");
     expect(instExtReport.verdict).toBe("WARN");
     expect(instExtReport.reasons.some((r) => r.includes("REPEAT_TRADERS") && r.includes("WALLET_VOLUME_DOMINANCE"))).toBe(true);
+  });
+
+  it("enforces v0.5.1 audit hardenings: RPC-required SAFE gate, unverified compare exit guard, OHLCV/trades sanitization, Jupiter 429 vs no_route & min-unit slippage, DexScreener path guard, per-endpoint citations, and MCP JSON-RPC 2.0", async () => {
+    const BONK_MINT = CANONICAL_SOLANA_MINTS.bonk;
+    const JUP_MINT = CANONICAL_SOLANA_MINTS.jup;
+
+    // 1. checkSwapPrice NEVER returns SAFE when Solana RPC mint authority verification fails (even with gtVerified=true)
+    const rpcDownFetch = (async (u: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(u);
+      if (init?.method === "POST") return new Response("rpc down", { status: 503 });
+      if (url.includes(`/tokens/${JUP_MINT}/pools`)) {
+        return new Response(JSON.stringify({
+          data: [{
+            attributes: {
+              address: "JupPoolRpcDown", name: "JUP / USDC", base_token_price_usd: "1.00", fdv_usd: "100000000",
+              reserve_in_usd: "1500000", volume_usd: { h24: "1200000" },
+              transactions: { h24: { buys: 400, sells: 380, buyers: 160, sellers: 150 } },
+              price_change_percentage: { h1: "0.2", h24: "1.5" }, pool_created_at: "2023-01-01T00:00:00Z",
+            },
+            relationships: { base_token: { data: { id: `solana_${JUP_MINT}` } } },
+          }],
+        }), { status: 200 });
+      }
+      if (url.includes(`/tokens/${JUP_MINT}/info`)) {
+        return new Response(JSON.stringify({
+          data: { attributes: { gt_score: 90, gt_verified: true, is_honeypot: "no", holders: { distribution_percentage: { top_10: "35" } } } },
+        }), { status: 200 });
+      }
+      return new Response("not found", { status: 404 });
+    }) as typeof fetch;
+    const rpcDownSentinel = new Sentinel({
+      cg: new CoinGeckoClient({ plan: "pro", apiKey: "PRO_K", fetchFn: rpcDownFetch, dexFallback: false }),
+      rpc: new SolanaRpc("https://rpc.test", rpcDownFetch),
+      jupiter: new JupiterClient({ fetchFn: jupiterFixtureFetch({ [JUP_MINT]: { priceUsd: 1.0, liquidityUsd: 5_000_000 } }) }),
+    });
+    const rpcDownGate = await rpcDownSentinel.checkSwapPrice("JUP", 1_000);
+    expect(rpcDownGate.verdict).toBe("WARN");
+    expect(rpcDownGate.reasons.some((r) => r.includes("Solana RPC failed"))).toBe(true);
+
+    // 1b. checkSwapPrice NEVER returns SAFE when CoinGecko /info tokenIntel is unavailable (even with RPC mintInfo ok)
+    const infoDownFetch = (async (u: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(u);
+      if (init?.method === "POST") {
+        const req = JSON.parse(String(init.body));
+        if (req.method === "getAccountInfo") {
+          return new Response(JSON.stringify({
+            jsonrpc: "2.0", id: 1,
+            result: { value: { data: { parsed: { type: "mint", info: { decimals: 6, supply: "1000000000", mintAuthority: null, freezeAuthority: null } } } } },
+          }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { value: [] } }), { status: 200 });
+      }
+      if (url.includes(`/tokens/${JUP_MINT}/pools`)) {
+        return new Response(JSON.stringify({
+          data: [{
+            attributes: {
+              address: "JupPoolInfoDown", name: "JUP / USDC", base_token_price_usd: "1.00", fdv_usd: "100000000",
+              reserve_in_usd: "1500000", volume_usd: { h24: "1200000" },
+              transactions: { h24: { buys: 400, sells: 380, buyers: 160, sellers: 150 } },
+              price_change_percentage: { h1: "0.2", h24: "1.5" }, pool_created_at: "2023-01-01T00:00:00Z",
+            },
+            relationships: { base_token: { data: { id: `solana_${JUP_MINT}` } } },
+          }],
+        }), { status: 200 });
+      }
+      return new Response("not found", { status: 404 });
+    }) as typeof fetch;
+    const infoDownSentinel = new Sentinel({
+      cg: new CoinGeckoClient({ plan: "pro", apiKey: "PRO_K", fetchFn: infoDownFetch, dexFallback: false }),
+      rpc: new SolanaRpc("https://rpc.test", infoDownFetch),
+      jupiter: new JupiterClient({ fetchFn: jupiterFixtureFetch({ [JUP_MINT]: { priceUsd: 1.0, liquidityUsd: 5_000_000 } }) }),
+    });
+    const infoDownGate = await infoDownSentinel.checkSwapPrice("JUP", 1_000);
+    expect(infoDownGate.verdict).toBe("WARN");
+    expect(infoDownGate.reasons.some((r) => r.includes("/tokens/{mint}/info"))).toBe(true);
+
+    // 1c. checkSwapPrice ALWAYS returns BLOCK when RPC reports mintInfo.exists === false (even with gtVerified=true)
+    const missingMintFetch = (async (u: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        const req = JSON.parse(String(init.body));
+        if (req.method === "getAccountInfo") {
+          return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { value: null } }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { value: [] } }), { status: 200 });
+      }
+      return infoDownFetch(u, init);
+    }) as typeof fetch;
+    const missingMintSentinel = new Sentinel({
+      cg: new CoinGeckoClient({ plan: "pro", apiKey: "PRO_K", fetchFn: missingMintFetch, dexFallback: false }),
+      rpc: new SolanaRpc("https://rpc.test", missingMintFetch),
+      jupiter: new JupiterClient({ fetchFn: jupiterFixtureFetch({ [JUP_MINT]: { priceUsd: 1.0, liquidityUsd: 5_000_000 } }) }),
+    });
+    const missingMintGate = await missingMintSentinel.checkSwapPrice("JUP", 1_000);
+    expect(missingMintGate.verdict).toBe("BLOCK");
+    expect(missingMintGate.reasons.some((r) => r.includes("not a valid SPL token mint"))).toBe(true);
+
+    // 2. Sentinel.compare NEVER marks safe=true when Jupiter exit liquidity is unavailable/unverified
+    const noExitSentinel = new Sentinel({
+      cg: new CoinGeckoClient({ fetchFn: fixtureFetch }),
+      rpc: new SolanaRpc(undefined, fixtureFetch),
+      jupiter: new JupiterClient({ fetchFn: (async () => new Response("rate limited", { status: 429 })) as typeof fetch }),
+    });
+    const noExitCmp = await noExitSentinel.compare([FIXTURE_MINTS.solid, FIXTURE_MINTS.wash]);
+    expect(noExitCmp.matrix[0].exitStatus).toBe("unavailable");
+    expect(noExitCmp.recommendedPick.safe).toBe(false);
+    expect(noExitCmp.recommendedPick.summary).toContain("NO SAFE PICK");
+    expect(noExitCmp.recommendedPick.summary).toContain("unverified");
+
+    // 3. parseOhlcvCandles rejects null/empty/boolean rows; parseTradeForensics ignores unknown trade kinds
+    const cleanedCandles = parseOhlcvCandles({
+      data: {
+        attributes: {
+          ohlcv_list: [
+            [1700000000, null, 1.2, 0.9, 1.1, 100],
+            [1700003600, 1.0, "", 0.9, 1.1, 100],
+            [1700007200, true, 1.2, 0.9, 1.1, 100],
+            [1700010800, 1.0, 1.2, 0.9, 1.1, null],
+            [1700014400, 1.0, 1.2, 0.9, 1.1, 500],
+          ],
+        },
+      },
+    });
+    expect(cleanedCandles).toHaveLength(1);
+    expect(cleanedCandles[0].timestamp).toBe(1700014400);
+
+    const unknownKindTf = parseTradeForensics({
+      data: [
+        { attributes: { tx_from_address: "W1", kind: "buy", volume_in_usd: "100" } },
+        { attributes: { tx_from_address: "W1", kind: "transfer", volume_in_usd: "9900" } },
+      ],
+    });
+    expect(unknownKindTf).not.toBeNull();
+    expect(unknownKindTf!.sampledTrades).toBe(1);
+    expect(unknownKindTf!.topWalletVolumeSharePct).toBe(100);
+
+    // 4. Jupiter 429/403 yields unavailable (never NO_EXIT_ROUTE), and coarse-decimal 1-unit clamp measures slippage against actual rounded input
+    const jup429 = new JupiterClient({ fetchFn: (async () => new Response("rate limit", { status: 429 })) as typeof fetch });
+    const exit429 = await jup429.simulateExit(BONK_MINT, 5, 0.00001);
+    expect(exit429.status).toBe("unavailable");
+    expect(exit429.maxSafeExitUsd).toBeNull();
+
+    const coarseJup = new JupiterClient({
+      sizesUsd: [500],
+      fetchFn: (async () => new Response(JSON.stringify({ outAmount: "400000000", priceImpactPct: "0" }), { status: 200 })) as typeof fetch,
+    });
+    const coarseQuote = await coarseJup.quoteSwapToUsdc(BONK_MINT, 0, 400, 500);
+    expect(coarseQuote.route).toBe(true);
+    expect(coarseQuote.tokenAmountSold).toBe(1);
+    expect(coarseQuote.slippagePct).toBe(0);
+    const coarseExit = await coarseJup.simulateExit(BONK_MINT, 0, 400);
+    expect(coarseExit.maxSafeExitUsd).toBe(400);
+
+    // Coarse rounding just inside 1% ($496) and sub-cent ($499.999) preserve full precision below $500
+    const coarse496 = new JupiterClient({
+      sizesUsd: [500],
+      fetchFn: (async () => new Response(JSON.stringify({ outAmount: "496000000", priceImpactPct: "0" }), { status: 200 })) as typeof fetch,
+    });
+    expect((await coarse496.simulateExit(BONK_MINT, 0, 496)).maxSafeExitUsd).toBe(496);
+    const coarseSubCent = new JupiterClient({
+      sizesUsd: [500],
+      fetchFn: (async () => new Response(JSON.stringify({ outAmount: "499999000", priceImpactPct: "0" }), { status: 200 })) as typeof fetch,
+    });
+    const subCentExit = await coarseSubCent.simulateExit(BONK_MINT, 0, 499.999);
+    expect(subCentExit.maxSafeExitUsd).toBe(499.999);
+    expect(subCentExit.maxSafeExitUsd!).toBeLessThan(500);
+
+    // Mixed [COULD_NOT_FIND_ANY_ROUTE + 429] and non-route HTTP 404/400(INVALID_REQUEST) remain unavailable (never NO_EXIT_ROUTE)
+    const mixedFail = summarizeExit([
+      { sellUsd: 500, route: false, outUsd: null, slippagePct: null, priceImpactPct: null, error: "HTTP 400 (COULD_NOT_FIND_ANY_ROUTE)" },
+      { sellUsd: 2500, route: false, outUsd: null, slippagePct: null, priceImpactPct: null, error: "HTTP 429" },
+    ]);
+    expect(mixedFail.status).toBe("unavailable");
+    expect(exitFlag(mixedFail)).toBeNull();
+    const err404 = summarizeExit([
+      { sellUsd: 500, route: false, outUsd: null, slippagePct: null, priceImpactPct: null, error: "HTTP 404" },
+      { sellUsd: 2500, route: false, outUsd: null, slippagePct: null, priceImpactPct: null, error: "HTTP 400 (INVALID_REQUEST)" },
+    ]);
+    expect(err404.status).toBe("unavailable");
+    const jupBadMsg = new JupiterClient({
+      sizesUsd: [500],
+      fetchFn: (async () => new Response(JSON.stringify({ message: "malformed param" }), { status: 400 })) as typeof fetch,
+    });
+    expect((await jupBadMsg.simulateExit(BONK_MINT, 5, 0.00001)).status).toBe("unavailable");
+    // Unrepresentable trade size (< 1 base unit on 0-decimal $600 token for $500 request) is rejected cleanly
+    const subUnitQuote = await coarseJup.quoteSwapToUsdc(BONK_MINT, 0, 600, 500);
+    expect(subUnitQuote.route).toBe(false);
+    expect(subUnitQuote.error).toBe("swap size below 1 base token unit");
+
+    // compare() marks safe=false when exitStatus="ok" on a coarse token whose maxSafeExitUsd < $500
+    const COARSE_MINT = "CoarseMint111111111111111111111111111111111";
+    const coarseFetch = (async (u: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(u);
+      if (init?.method === "POST") {
+        const req = JSON.parse(String(init.body));
+        if (req.method === "getAccountInfo") {
+          return new Response(JSON.stringify({
+            jsonrpc: "2.0", id: 1,
+            result: { value: { data: { parsed: { type: "mint", info: { decimals: 0, supply: "10000", mintAuthority: null, freezeAuthority: null } } } } },
+          }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { value: [] } }), { status: 200 });
+      }
+      if (url.includes(`/tokens/${COARSE_MINT}/pools`)) {
+        return new Response(JSON.stringify({
+          data: [{
+            attributes: {
+              address: "CoarsePool1", name: "COARSE / USDC", base_token_price_usd: "400", fdv_usd: "4000000",
+              reserve_in_usd: "500000", volume_usd: { h24: "200000" },
+              transactions: { h24: { buys: 100, sells: 90, buyers: 50, sellers: 45 } },
+              price_change_percentage: { h1: "0.1", h24: "1.0" }, pool_created_at: "2024-01-01T00:00:00Z",
+            },
+            relationships: { base_token: { data: { id: `solana_${COARSE_MINT}` } } },
+          }],
+        }), { status: 200 });
+      }
+      if (url.includes(`/tokens/${COARSE_MINT}/info`)) {
+        return new Response(JSON.stringify({
+          data: { attributes: { gt_score: 80, gt_verified: true, is_honeypot: "no", holders: { distribution_percentage: { top_10: "30" } } } },
+        }), { status: 200 });
+      }
+      return fixtureFetch(u, init);
+    }) as typeof fetch;
+    const coarseCmpSentinel = new Sentinel({
+      cg: new CoinGeckoClient({ fetchFn: coarseFetch, dexFallback: false }),
+      rpc: new SolanaRpc("https://rpc.test", coarseFetch),
+      jupiter: coarseJup,
+    });
+    const coarseCmp = await coarseCmpSentinel.compare([COARSE_MINT, FIXTURE_MINTS.rug]);
+    expect(coarseCmp.matrix[0].mint).toBe(COARSE_MINT);
+    expect(coarseCmp.matrix[0].exitStatus).toBe("ok");
+    expect(coarseCmp.matrix[0].maxSafeExitUsd).toBe(400);
+    expect(coarseCmp.recommendedPick.safe).toBe(false);
+    expect(coarseCmp.recommendedPick.summary).toContain("NO SAFE PICK");
+
+    // compare() selects qualifying lower-ranked candidate instead of falsely reporting NO SAFE PICK when matrix[0] has unverified/sub-500 exit
+    const QUAL_MINT = "Qua1Pick11111111111111111111111111111111111";
+    const qualFetch = (async (u: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(u);
+      if (init?.method === "POST") {
+        const req = JSON.parse(String(init.body));
+        if (req.method === "getAccountInfo") {
+          const mint = req.params?.[0];
+          const dec = mint === COARSE_MINT ? 0 : 6;
+          return new Response(JSON.stringify({
+            jsonrpc: "2.0", id: 1,
+            result: { value: { data: { parsed: { type: "mint", info: { decimals: dec, supply: "1000000000000", mintAuthority: null, freezeAuthority: null } } } } },
+          }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { value: [] } }), { status: 200 });
+      }
+      if (url.includes(`/tokens/${QUAL_MINT}/pools`)) {
+        return new Response(JSON.stringify({
+          data: [{
+            attributes: {
+              address: "QualPool1", name: "QUAL / USDC", base_token_price_usd: "1.00", fdv_usd: "1000000",
+              reserve_in_usd: "22000", // LIQ_THIN (+18) + YOUNG_POOL (+4) = 22 MEDIUM
+              volume_usd: { h24: "40000" },
+              transactions: { h24: { buys: 100, sells: 90, buyers: 50, sellers: 45 } },
+              price_change_percentage: { h1: "0.2", h24: "2.0" },
+              pool_created_at: new Date(Date.now() - 3 * 24 * 3_600_000).toISOString(),
+            },
+            relationships: { base_token: { data: { id: `solana_${QUAL_MINT}` } } },
+          }],
+        }), { status: 200 });
+      }
+      if (url.includes(`/tokens/${QUAL_MINT}/info`)) {
+        return new Response(JSON.stringify({
+          data: { attributes: { gt_score: 70, gt_verified: true, is_honeypot: "no", holders: { distribution_percentage: { top_10: "35" } } } },
+        }), { status: 200 });
+      }
+      return coarseFetch(u, init);
+    }) as typeof fetch;
+    const qualJupFetch = (async (u: RequestInfo | URL) => {
+      const url = String(u);
+      if (url.includes(`inputMint=${COARSE_MINT}`)) {
+        return new Response(JSON.stringify({ outAmount: "400000000", priceImpactPct: "0" }), { status: 200 });
+      }
+      if (url.includes(`inputMint=${QUAL_MINT}`)) {
+        const amt = Number(new URL(url).searchParams.get("amount") ?? 0);
+        const out = Math.floor(amt * 0.99);
+        return new Response(JSON.stringify({ outAmount: String(out), priceImpactPct: "0.01" }), { status: 200 });
+      }
+      return new Response("{}", { status: 400 });
+    }) as typeof fetch;
+    const qualCmpSentinel = new Sentinel({
+      cg: new CoinGeckoClient({ fetchFn: qualFetch, dexFallback: false }),
+      rpc: new SolanaRpc("https://rpc.test", qualFetch),
+      jupiter: new JupiterClient({ sizesUsd: [500], fetchFn: qualJupFetch }),
+    });
+    const qualCmp = await qualCmpSentinel.compare([COARSE_MINT, QUAL_MINT]);
+    expect(qualCmp.matrix[0].mint).toBe(COARSE_MINT);
+    expect(qualCmp.recommendedPick.safe).toBe(true);
+    expect(qualCmp.recommendedPick.mint).toBe(QUAL_MINT);
+
+    // 5. DexScreenerClient.discoverPools rejects malformed/path-injection tokenAddress values
+    const seenDexUrls: string[] = [];
+    const { DexScreenerClient } = await import("../src/dexscreener.js");
+    const dex = new DexScreenerClient({
+      fetchFn: (async (u: RequestInfo | URL) => {
+        const s = String(u);
+        seenDexUrls.push(s);
+        if (s.includes("/token-boosts/")) {
+          return new Response(JSON.stringify([
+            { chainId: "solana", tokenAddress: "../../admin?inject=1" },
+            { chainId: "solana", tokenAddress: "not-a-32byte-key" },
+            { chainId: "solana", tokenAddress: BONK_MINT },
+          ]), { status: 200 });
+        }
+        return new Response(JSON.stringify([]), { status: 200 });
+      }) as typeof fetch,
+    });
+    await dex.discoverPools("new");
+    const batchCall = seenDexUrls.find((u) => u.includes("/tokens/v1/solana/"));
+    expect(batchCall).toBe(`https://api.dexscreener.com/tokens/v1/solana/${BONK_MINT}`);
+
+    // 6. Per-endpoint source attribution when pools come from CoinGecko Pro and aux endpoints fall back to GeckoTerminal v2
+    const mixedSrcFetch = (async (u: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(u);
+      if (init?.method === "POST") {
+        const req = JSON.parse(String(init.body));
+        if (req.method === "getAccountInfo") {
+          return new Response(JSON.stringify({
+            jsonrpc: "2.0", id: 1,
+            result: { value: { data: { parsed: { type: "mint", info: { decimals: 5, supply: "1000000000", mintAuthority: null, freezeAuthority: null } } } } },
+          }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { value: [] } }), { status: 200 });
+      }
+      if (url.includes("pro-api.coingecko.com") && url.includes(`/tokens/${BONK_MINT}/pools`)) {
+        return new Response(JSON.stringify({
+          data: [{
+            attributes: {
+              address: "BonkProPool", name: "Bonk / USDC", base_token_price_usd: "0.00001", fdv_usd: "10000000",
+              reserve_in_usd: "1500000", volume_usd: { h24: "1200000" },
+              transactions: { h24: { buys: 400, sells: 380, buyers: 160, sellers: 150 } },
+              price_change_percentage: { h1: "0.2", h24: "1.5" }, pool_created_at: "2023-01-01T00:00:00Z",
+            },
+            relationships: { base_token: { data: { id: `solana_${BONK_MINT}` } } },
+          }],
+        }), { status: 200 });
+      }
+      if (url.includes("pro-api.coingecko.com") && url.includes(`/tokens/${BONK_MINT}/info`)) {
+        return new Response("rate limit", { status: 429 });
+      }
+      if (url.includes("api.geckoterminal.com/api/v2") && url.includes(`/tokens/${BONK_MINT}/info`)) {
+        return new Response(JSON.stringify({
+          data: { attributes: { gt_score: 75, gt_verified: true, is_honeypot: "no" } },
+        }), { status: 200 });
+      }
+      return new Response("not found", { status: 404 });
+    }) as typeof fetch;
+    const mixedSentinel = new Sentinel({
+      cg: new CoinGeckoClient({ plan: "pro", apiKey: "PRO_K", fetchFn: mixedSrcFetch, dexFallback: false }),
+      rpc: new SolanaRpc("https://rpc.test", mixedSrcFetch),
+    });
+    const mixedDossier = await mixedSentinel.analyze(BONK_MINT);
+    expect(mixedDossier.citations?.find((c) => c.id === "CG-POOL-PRICE")?.source).toBe("CoinGecko Analyst Pro Onchain API");
+    expect(mixedDossier.citations?.find((c) => c.id === "CG-INFO-GTSCORE")?.source).toBe("CoinGecko Onchain (GeckoTerminal v2)");
+    // DexScreener fallback citations point to DexScreener /latest/dex/tokens/{mint} and pairs[*].* fields
+    const dexCitations = buildCitations({
+      dataSource: "dexscreener-solana-fallback",
+      fetchedAt: "2026-12-11T00:00:00Z",
+      mint: BONK_MINT,
+      pool: mixedDossier.pool,
+      mintInfo: null,
+      tokenIntel: null,
+      whyItMoved: null,
+      tradeForensics: null,
+      exitLiquidity: null,
+    });
+    expect(dexCitations.find((c) => c.id === "CG-POOL-PRICE")?.endpoint).toBe(`/latest/dex/tokens/${BONK_MINT}`);
+    expect(dexCitations.find((c) => c.id === "CG-POOL-PRICE")?.fieldPath).toBe("pairs[*].priceUsd");
+
+    // 7. MCP JSON-RPC 2.0 strict envelope checks & UI HTML updates compile cleanly
+    const opts = { sentinel: mkJ(), demoSentinel: mkJ(), x402: { payTo: "", priceUsdc: 0.02 } };
+    const badVer = await handleWeb(new Request("https://w.test/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "1.0", id: 1, method: "ping" }),
+    }), opts);
+    expect(badVer.status).toBe(400);
+    expect(((await badVer.json()) as any).error.code).toBe(-32600);
+
+    const badNotifId = await handleWeb(new Request("https://w.test/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 99, method: "notifications/initialized" }),
+    }), opts);
+    expect(badNotifId.status).toBe(400);
+    expect(((await badNotifId.json()) as any).error.code).toBe(-32600);
+
+    const uiHtml = await (await handleWeb(new Request("https://w.test/"), opts)).text();
+    expect(uiHtml).toContain("URLSearchParams(location.search).get('demo')==='1'");
+    expect(uiHtml).toContain("Risk telemetry unavailable (no indexed Solana pool)");
+    const scriptBody = uiHtml.match(/<script>([\s\S]*?)<\/script>/)?.[1] ?? "";
+    expect(() => new Function(scriptBody)).not.toThrow();
   });
 });

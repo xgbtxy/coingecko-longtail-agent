@@ -138,45 +138,65 @@ export function buildCitations(args: {
   whyItMoved: WhyItMoved | null;
   tradeForensics: TradeForensics | null;
   exitLiquidity: ExitLiquidity | null;
+  intelSource?: DataSource;
+  ohlcvSource?: DataSource;
+  tradesSource?: DataSource;
+  intelFetchedAt?: string;
+  ohlcvFetchedAt?: string;
+  tradesFetchedAt?: string;
 }): Citation[] {
-  const { dataSource, fetchedAt, mint, pool, mintInfo, tokenIntel, whyItMoved, tradeForensics, exitLiquidity } = args;
-  const cgLabel = dataSource === "coingecko-pro" ? "CoinGecko Analyst Pro Onchain API"
-    : dataSource === "geckoterminal-v2" ? "CoinGecko Onchain (GeckoTerminal v2)"
-    : dataSource === "dexscreener-solana-fallback" ? "DexScreener Solana Fallback API"
-    : dataSource === "offline-fixture" ? "CoinGecko Onchain Deterministic Fixture"
-    : "CoinGecko Onchain API";
+  const {
+    dataSource, fetchedAt, mint, pool, mintInfo, tokenIntel, whyItMoved, tradeForensics, exitLiquidity,
+    intelSource, ohlcvSource, tradesSource, intelFetchedAt, ohlcvFetchedAt, tradesFetchedAt,
+  } = args;
+  const labelFor = (ds: DataSource) =>
+    ds === "coingecko-pro" ? "CoinGecko Analyst Pro Onchain API"
+      : ds === "geckoterminal-v2" ? "CoinGecko Onchain (GeckoTerminal v2)"
+      : ds === "dexscreener-solana-fallback" ? "DexScreener Solana Fallback API"
+      : ds === "offline-fixture" ? "CoinGecko Onchain Deterministic Fixture"
+      : "CoinGecko Onchain API";
+  const cgLabel = labelFor(dataSource);
 
   const out: Citation[] = [];
   if (pool) {
-    const poolEp = `/networks/solana/tokens/${mint}/pools`;
+    const isDex = dataSource === "dexscreener-solana-fallback";
+    const poolEp = isDex
+      ? `/latest/dex/tokens/${encodeURIComponent(mint)}`
+      : `/networks/solana/tokens/${encodeURIComponent(mint)}/pools`;
     out.push(
-      { id: "CG-POOL-PRICE", source: cgLabel, endpoint: poolEp, fieldPath: "data[0].attributes.base_token_price_usd", metric: "priceUsd", value: pool.priceUsd, fetchedAt },
-      { id: "CG-POOL-LIQ", source: cgLabel, endpoint: poolEp, fieldPath: "data[0].attributes.reserve_in_usd", metric: "liquidityUsd", value: pool.liquidityUsd, fetchedAt },
-      { id: "CG-POOL-VOL24H", source: cgLabel, endpoint: poolEp, fieldPath: "data[0].attributes.volume_usd.h24", metric: "volume24hUsd", value: pool.volume24hUsd, fetchedAt },
+      { id: "CG-POOL-PRICE", source: cgLabel, endpoint: poolEp, fieldPath: isDex ? "pairs[*].priceUsd" : "data[*].attributes.base_token_price_usd", metric: "priceUsd", value: pool.priceUsd, fetchedAt },
+      { id: "CG-POOL-LIQ", source: cgLabel, endpoint: poolEp, fieldPath: isDex ? "pairs[*].liquidity.usd" : "data[*].attributes.reserve_in_usd", metric: "liquidityUsd", value: pool.liquidityUsd, fetchedAt },
+      { id: "CG-POOL-VOL24H", source: cgLabel, endpoint: poolEp, fieldPath: isDex ? "pairs[*].volume.h24" : "data[*].attributes.volume_usd.h24", metric: "volume24hUsd", value: pool.volume24hUsd, fetchedAt },
     );
   }
   if (tokenIntel) {
-    const infoEp = `/networks/solana/tokens/${mint}/info`;
+    const infoEp = `/networks/solana/tokens/${encodeURIComponent(mint)}/info`;
+    const infoSrc = labelFor(intelSource ?? dataSource);
+    const infoTime = intelFetchedAt ?? fetchedAt;
     out.push(
-      { id: "CG-INFO-GTSCORE", source: cgLabel, endpoint: infoEp, fieldPath: "data.attributes.gt_score", metric: "gtScore", value: tokenIntel.gtScore, fetchedAt },
-      { id: "CG-INFO-HONEYPOT", source: cgLabel, endpoint: infoEp, fieldPath: "data.attributes.is_honeypot", metric: "isHoneypot", value: tokenIntel.isHoneypot, fetchedAt },
+      { id: "CG-INFO-GTSCORE", source: infoSrc, endpoint: infoEp, fieldPath: "data.attributes.gt_score", metric: "gtScore", value: tokenIntel.gtScore, fetchedAt: infoTime },
+      { id: "CG-INFO-HONEYPOT", source: infoSrc, endpoint: infoEp, fieldPath: "data.attributes.is_honeypot", metric: "isHoneypot", value: tokenIntel.isHoneypot, fetchedAt: infoTime },
     );
     if (tokenIntel.developerHoldingPct !== null) {
-      out.push({ id: "CG-INFO-DEVHOLD", source: cgLabel, endpoint: infoEp, fieldPath: "data.attributes.developer_holding_percentage", metric: "developerHoldingPct", value: tokenIntel.developerHoldingPct, fetchedAt });
+      out.push({ id: "CG-INFO-DEVHOLD", source: infoSrc, endpoint: infoEp, fieldPath: "data.attributes.developer_holding_percentage", metric: "developerHoldingPct", value: tokenIntel.developerHoldingPct, fetchedAt: infoTime });
     }
   }
   if (pool && whyItMoved && whyItMoved.candlesCount > 0) {
-    const ohlcvEp = `/networks/solana/pools/${pool.address}/ohlcv/hour?limit=${whyItMoved.candlesCount}`;
+    const ohlcvEp = `/networks/solana/pools/${encodeURIComponent(pool.address)}/ohlcv/hour?limit=${whyItMoved.candlesCount}`;
+    const ohlcvSrc = labelFor(ohlcvSource ?? dataSource);
+    const ohlcvTime = ohlcvFetchedAt ?? fetchedAt;
     out.push(
-      { id: "CG-OHLCV-RETURN", source: cgLabel, endpoint: ohlcvEp, fieldPath: "data.attributes.ohlcv_list", metric: "returnWindowPct", value: whyItMoved.returnWindowPct, fetchedAt },
-      { id: "CG-OHLCV-SURGE", source: cgLabel, endpoint: ohlcvEp, fieldPath: "data.attributes.ohlcv_list[*][5]", metric: "volumeSurgeRatio", value: whyItMoved.volumeSurgeRatio, fetchedAt },
+      { id: "CG-OHLCV-RETURN", source: ohlcvSrc, endpoint: ohlcvEp, fieldPath: "data.attributes.ohlcv_list", metric: "returnWindowPct", value: whyItMoved.returnWindowPct, fetchedAt: ohlcvTime },
+      { id: "CG-OHLCV-SURGE", source: ohlcvSrc, endpoint: ohlcvEp, fieldPath: "data.attributes.ohlcv_list[*][5]", metric: "volumeSurgeRatio", value: whyItMoved.volumeSurgeRatio, fetchedAt: ohlcvTime },
     );
   }
   if (pool && tradeForensics) {
-    const tradesEp = `/networks/solana/pools/${pool.address}/trades`;
+    const tradesEp = `/networks/solana/pools/${encodeURIComponent(pool.address)}/trades`;
+    const tradesSrc = labelFor(tradesSource ?? dataSource);
+    const tradesTime = tradesFetchedAt ?? fetchedAt;
     out.push(
-      { id: "CG-TRADES-PINGPONG", source: cgLabel, endpoint: tradesEp, fieldPath: "data[*].attributes.tx_from_address", metric: "pingPongWallets", value: tradeForensics.pingPongWallets, fetchedAt },
-      { id: "CG-TRADES-TOPWALLET", source: cgLabel, endpoint: tradesEp, fieldPath: "data[*].attributes.volume_in_usd", metric: "topWalletVolumeSharePct", value: tradeForensics.topWalletVolumeSharePct, fetchedAt },
+      { id: "CG-TRADES-PINGPONG", source: tradesSrc, endpoint: tradesEp, fieldPath: "data[*].attributes.tx_from_address", metric: "pingPongWallets", value: tradeForensics.pingPongWallets, fetchedAt: tradesTime },
+      { id: "CG-TRADES-TOPWALLET", source: tradesSrc, endpoint: tradesEp, fieldPath: "data[*].attributes.volume_in_usd", metric: "topWalletVolumeSharePct", value: tradeForensics.topWalletVolumeSharePct, fetchedAt: tradesTime },
     );
   }
   if (mintInfo && mintInfo.exists) {
@@ -186,13 +206,14 @@ export function buildCitations(args: {
     if (mintInfo.top10Pct !== null) {
       out.push({ id: "SOL-RPC-TOP10", source: "Solana Mainnet JSON-RPC", endpoint: "POST getTokenLargestAccounts", fieldPath: "result.value[0..9].amount", metric: "top10HolderPct", value: round2(mintInfo.top10Pct), fetchedAt });
     } else if (tokenIntel?.holdersTop10Pct !== null && tokenIntel?.holdersTop10Pct !== undefined) {
-      out.push({ id: "CG-INFO-TOP10", source: cgLabel, endpoint: `/networks/solana/tokens/${mint}/info`, fieldPath: "data.attributes.holders.distribution_percentage.top_10", metric: "top10HolderPct", value: round2(tokenIntel.holdersTop10Pct), fetchedAt });
+      out.push({ id: "CG-INFO-TOP10", source: labelFor(intelSource ?? dataSource), endpoint: `/networks/solana/tokens/${encodeURIComponent(mint)}/info`, fieldPath: "data.attributes.holders.distribution_percentage.top_10", metric: "top10HolderPct", value: round2(tokenIntel.holdersTop10Pct), fetchedAt: intelFetchedAt ?? fetchedAt });
     }
   }
   if (exitLiquidity && exitLiquidity.status !== "unavailable") {
+    const jupEp = `/swap/v1/quote?inputMint=${encodeURIComponent(mint)}&outputMint=EPjFWdd5...`;
     out.push(
-      { id: "JUP-EXIT-SAFE", source: "Jupiter Quote API v1 (Read-Only)", endpoint: `/swap/v1/quote?inputMint=${mint}&outputMint=EPjFWdd5...`, fieldPath: "outAmount ($500/$2.5K/$10K)", metric: "maxSafeExitUsd", value: exitLiquidity.maxSafeExitUsd, fetchedAt },
-      { id: "JUP-EXIT-RATIO", source: "Jupiter Quote API v1 (Read-Only)", endpoint: `/swap/v1/quote?inputMint=${mint}&outputMint=EPjFWdd5...`, fieldPath: "reserve_in_usd / impliedRealLiquidityUsd", metric: "paperVsRealRatio", value: exitLiquidity.paperVsRealRatio ?? null, fetchedAt },
+      { id: "JUP-EXIT-SAFE", source: "Jupiter Quote API v1 (Read-Only)", endpoint: jupEp, fieldPath: "outAmount ($500/$2.5K/$10K)", metric: "maxSafeExitUsd", value: exitLiquidity.maxSafeExitUsd, fetchedAt },
+      { id: "JUP-EXIT-RATIO", source: "Jupiter Quote API v1 (Read-Only)", endpoint: jupEp, fieldPath: "reserve_in_usd / impliedRealLiquidityUsd", metric: "paperVsRealRatio", value: exitLiquidity.paperVsRealRatio ?? null, fetchedAt },
     );
   }
   return out;
@@ -367,6 +388,12 @@ export class Sentinel {
       const list = existing ? existing.pools : [];
       const i = list.findIndex((x) => x.address === p.address);
       if (i >= 0) list[i] = p; else list.push(p);
+      if (existing) this.seenPools.delete(p.mint);
+      while (this.seenPools.size >= 256) {
+        const oldest = this.seenPools.keys().next().value;
+        if (oldest === undefined) break;
+        this.seenPools.delete(oldest);
+      }
       this.seenPools.set(p.mint, {
         pools: list,
         dataSource: res.dataSource,
@@ -479,9 +506,9 @@ export class Sentinel {
 
     const [mintInfo, intelRes, ohlcvRes, tradesRes] = await Promise.all([
       this.deps.rpc.getMintInfo(mint).catch(() => null),
-      pool ? this.deps.cg.tokenInfoMeta(mint).catch(() => ({ data: null })) : Promise.resolve({ data: null }),
-      pool && pool.address ? this.deps.cg.poolOhlcvMeta(pool.address, 12).catch(() => ({ data: null })) : Promise.resolve({ data: null }),
-      pool && pool.address ? this.deps.cg.poolTradesMeta(pool.address).catch(() => ({ data: null })) : Promise.resolve({ data: null }),
+      pool ? this.deps.cg.tokenInfoMeta(mint).catch(() => ({ data: null, dataSource, fetchedAt: undefined })) : Promise.resolve({ data: null, dataSource, fetchedAt: undefined }),
+      pool && pool.address ? this.deps.cg.poolOhlcvMeta(pool.address, 12).catch(() => ({ data: null, dataSource, fetchedAt: undefined })) : Promise.resolve({ data: null, dataSource, fetchedAt: undefined }),
+      pool && pool.address ? this.deps.cg.poolTradesMeta(pool.address).catch(() => ({ data: null, dataSource, fetchedAt: undefined })) : Promise.resolve({ data: null, dataSource, fetchedAt: undefined }),
     ]);
 
     const tokenIntel = intelRes.data ?? null;
@@ -536,6 +563,12 @@ export class Sentinel {
       whyItMoved,
       tradeForensics,
       exitLiquidity,
+      intelSource: intelRes.dataSource,
+      ohlcvSource: ohlcvRes.dataSource,
+      tradesSource: tradesRes.dataSource,
+      intelFetchedAt: intelRes.fetchedAt,
+      ohlcvFetchedAt: ohlcvRes.fetchedAt,
+      tradesFetchedAt: tradesRes.fetchedAt,
     });
 
     const attestation = buildAttestation({
@@ -614,8 +647,8 @@ export class Sentinel {
 
     const [mintInfo, intelRes, tradesRes] = await Promise.all([
       this.deps.rpc.getMintInfo(mint).catch(() => null),
-      pool ? this.deps.cg.tokenInfoMeta(mint).catch(() => ({ data: null })) : Promise.resolve({ data: null }),
-      pool && pool.address ? this.deps.cg.poolTradesMeta(pool.address).catch(() => ({ data: null })) : Promise.resolve({ data: null }),
+      pool ? this.deps.cg.tokenInfoMeta(mint).catch(() => ({ data: null, dataSource, fetchedAt: undefined })) : Promise.resolve({ data: null, dataSource, fetchedAt: undefined }),
+      pool && pool.address ? this.deps.cg.poolTradesMeta(pool.address).catch(() => ({ data: null, dataSource, fetchedAt: undefined })) : Promise.resolve({ data: null, dataSource, fetchedAt: undefined }),
     ]);
 
     const tokenIntel = intelRes.data ?? null;
@@ -687,7 +720,14 @@ export class Sentinel {
     if (!mintInfo && !tokenIntel) {
       forceWarn = true;
       reasons.push("WARN: On-chain SPL mint verification and CoinGecko token intel are both unavailable; verify mint authorities manually.");
-    } else if (tokenIntel && !tokenIntel.gtVerified && (tokenIntel.gtScore === null || tokenIntel.gtScore < 50)) {
+    } else if (!mintInfo) {
+      forceWarn = true;
+      reasons.push("WARN: On-chain SPL mint authority verification is unavailable (Solana RPC failed); verify mint/freeze authorities manually.");
+    } else if (!tokenIntel) {
+      forceWarn = true;
+      reasons.push("WARN: CoinGecko token security profile (/tokens/{mint}/info) is unavailable; honeypot and GT Trust Score unverified.");
+    }
+    if (tokenIntel && !tokenIntel.gtVerified && (tokenIntel.gtScore === null || tokenIntel.gtScore < 50)) {
       forceWarn = true;
       reasons.push(`WARN: CoinGecko token profile is unverified (gt_verified=false, gt_score=${tokenIntel.gtScore !== null ? tokenIntel.gtScore.toFixed(1) : "n/a"}).`);
     }
@@ -750,7 +790,8 @@ export class Sentinel {
 
     const verdict: PriceCheckVerdict = forceBlock ? "BLOCK" : forceWarn ? "WARN" : "SAFE";
     if (verdict === "SAFE") {
-      reasons.push("SAFE: Verified LOW structural risk, non-honeypot telemetry, and tight Jupiter USDC price execution.");
+      const hpDesc = tokenIntel?.isHoneypot === "no" ? "verified non-honeypot" : "no honeypot flags";
+      reasons.push(`SAFE: Verified LOW structural risk, SPL authorities checked, ${hpDesc}, and tight Jupiter USDC price execution.`);
     }
 
     const citations: Citation[] = [
@@ -764,6 +805,10 @@ export class Sentinel {
         whyItMoved: null,
         tradeForensics,
         exitLiquidity: null,
+        intelSource: intelRes.dataSource,
+        tradesSource: tradesRes.dataSource,
+        intelFetchedAt: intelRes.fetchedAt,
+        tradesFetchedAt: tradesRes.fetchedAt,
       }),
       {
         id: "JUP-QUOTE-OUT",
@@ -988,11 +1033,14 @@ export class Sentinel {
       })
       .map((row, idx) => ({ rank: idx + 1, ...row }));
 
-    const best = matrix[0];
-    const safe = (best.level === "LOW" || best.level === "MEDIUM")
-      && best.exitStatus !== "no_route"
-      && (best.maxSafeExitUsd === null || best.maxSafeExitUsd >= 500);
-    const bestSafeExit = best.maxSafeExitUsd !== null ? "$" + best.maxSafeExitUsd.toLocaleString("en-US") : "n/a";
+    const isQualifiedPick = (e: CompareEntry) =>
+      (e.level === "LOW" || e.level === "MEDIUM")
+      && (e.exitStatus === "ok" || e.exitStatus === "illiquid")
+      && e.maxSafeExitUsd !== null
+      && e.maxSafeExitUsd >= 500;
+    const best = matrix.find(isQualifiedPick) ?? matrix[0];
+    const safe = isQualifiedPick(best);
+    const bestSafeExit = best.maxSafeExitUsd !== null ? "$" + best.maxSafeExitUsd.toLocaleString("en-US") : "unverified";
     const bestSlip = best.worstSlippagePct !== null ? `, worst slippage ${best.worstSlippagePct.toFixed(1)}%` : "";
     const recommendedPick: CompareResult["recommendedPick"] = {
       mint: best.mint,
@@ -1003,7 +1051,7 @@ export class Sentinel {
       safe,
       summary: safe
         ? `${best.name ?? best.mint} (${best.level} risk ${best.riskScore}/100, max safe exit ${bestSafeExit}${bestSlip}) leads on structural safety and executable USDC exit depth.`
-        : `NO SAFE PICK - even top-ranked ${best.name ?? best.mint} carries ${best.level ?? "UNKNOWN"} risk (${best.riskScore ?? "n/a"}/100, max safe exit ${bestSafeExit}). Avoid or size tiny.`,
+        : `NO SAFE PICK - even top-ranked ${best.name ?? best.mint} carries ${best.level ?? "UNKNOWN"} risk (${best.riskScore ?? "n/a"}/100, exit status ${best.exitStatus ?? "unavailable"}, max safe exit ${bestSafeExit}). Avoid or size tiny.`,
     };
 
     const worst = matrix[matrix.length - 1];

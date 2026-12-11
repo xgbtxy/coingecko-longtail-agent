@@ -54,6 +54,23 @@ export interface AuxResult<T> {
   data: T | null;
   dataSource: DataSource;
   endpoint: string;
+  fetchedAt?: string;
+}
+
+const MAX_CACHE_ENTRIES = 256;
+
+function setBounded<V>(map: Map<string, { exp: number; data: V }>, key: string, data: V, ttlMs: number): void {
+  const now = Date.now();
+  if (map.has(key)) map.delete(key);
+  for (const [k, entry] of map.entries()) {
+    if (entry.exp <= now) map.delete(k);
+  }
+  while (map.size >= MAX_CACHE_ENTRIES) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+  map.set(key, { exp: now + ttlMs, data });
 }
 
 interface EdgeCacheLike {
@@ -165,13 +182,22 @@ export function parseOhlcvCandles(json: any): OhlcvCandle[] {
   const byTs = new Map<number, OhlcvCandle>();
   for (const row of rawList) {
     if (!Array.isArray(row) || row.length < 6) continue;
-    const timestamp = Number(row[0]);
-    const open = Number(row[1]);
-    const high = Number(row[2]);
-    const low = Number(row[3]);
-    const close = Number(row[4]);
-    const volumeUsd = Number(row[5]);
-    if (![timestamp, open, high, low, close, volumeUsd].every(Number.isFinite)) continue;
+    const rawVals = row.slice(0, 6);
+    if (rawVals.some((v) => typeof v === "boolean")) continue;
+    const timestamp = numOrNull(rawVals[0]);
+    const open = numOrNull(rawVals[1]);
+    const high = numOrNull(rawVals[2]);
+    const low = numOrNull(rawVals[3]);
+    const close = numOrNull(rawVals[4]);
+    const volumeUsd = numOrNull(rawVals[5]);
+    if (
+      timestamp === null || timestamp <= 0
+      || open === null || open < 0
+      || high === null || high < 0
+      || low === null || low < 0
+      || close === null || close < 0
+      || volumeUsd === null
+    ) continue;
     byTs.set(timestamp, { timestamp, open, high, low, close, volumeUsd: Math.max(0, volumeUsd) });
   }
   return [...byTs.values()].sort((a, b) => a.timestamp - b.timestamp);
@@ -180,7 +206,10 @@ export function parseOhlcvCandles(json: any): OhlcvCandle[] {
 export function parseTradeForensics(json: any): TradeForensics | null {
   const rows = json?.data;
   if (!Array.isArray(rows) || rows.length === 0) return null;
-  const tradeRows = rows.filter((r: any) => r?.attributes && (typeof r.attributes.kind === "string" || typeof r.attributes.tx_from_address === "string"));
+  const tradeRows = rows.filter((r: any) => {
+    const k = typeof r?.attributes?.kind === "string" ? r.attributes.kind.toLowerCase() : "";
+    return Boolean(r?.attributes && (k === "buy" || k === "sell"));
+  });
   if (tradeRows.length === 0) return null;
 
   const wallets = new Map<string, { buys: number; sells: number; vol: number }>();
@@ -194,6 +223,7 @@ export function parseTradeForensics(json: any): TradeForensics | null {
   for (const r of tradeRows) {
     const a = r.attributes;
     const kind = String(a.kind ?? "").toLowerCase();
+    if (kind !== "buy" && kind !== "sell") continue;
     const vol = Math.max(0, num(a.volume_in_usd));
     const addr = strOrNull(a.tx_from_address);
     if (!sampleTxHash && typeof a.tx_hash === "string" && a.tx_hash) sampleTxHash = a.tx_hash;
@@ -201,14 +231,14 @@ export function parseTradeForensics(json: any): TradeForensics | null {
     if (kind === "buy") {
       buyCount++;
       buyVolumeUsd += vol;
-    } else if (kind === "sell") {
+    } else {
       sellCount++;
       sellVolumeUsd += vol;
     }
     if (addr) {
       const w = wallets.get(addr) ?? { buys: 0, sells: 0, vol: 0 };
       if (kind === "buy") w.buys++;
-      else if (kind === "sell") w.sells++;
+      else w.sells++;
       w.vol += vol;
       wallets.set(addr, w);
     }
@@ -271,7 +301,7 @@ export class CoinGeckoClient {
   private timeoutMs: number;
   private dex: DexScreenerClient;
   private cache = new Map<string, { exp: number; data: PoolsResult }>();
-  private auxCache = new Map<string, { exp: number; data: { payload: any; dataSource: DataSource } }>();
+  private auxCache = new Map<string, { exp: number; data: { payload: any; dataSource: DataSource; fetchedAt?: string } }>();
   private headers: Record<string, string> = { accept: "application/json" };
 
   constructor(cfg: CGConfig = {}) {
@@ -293,13 +323,16 @@ export class CoinGeckoClient {
   }
 
   private edgeKey(key: string): string {
-    return `https://cache.coingecko-longtail-agent.internal/v0.5.1/${this.cacheNamespace}/${encodeURIComponent(key)}`;
+    return `https://cache.coingecko-longtail-agent.internal/v0.5.1/${encodeURIComponent(this.cacheNamespace)}/${encodeURIComponent(key)}`;
   }
 
   private async readCache(key: string): Promise<PoolsResult | null> {
     if (this.ttlMs <= 0) return null;
     const hit = this.cache.get(key);
-    if (hit && hit.exp > Date.now()) return hit.data;
+    if (hit) {
+      if (hit.exp > Date.now()) return hit.data;
+      this.cache.delete(key);
+    }
     if (this.useEdgeCache) {
       const edge = getEdgeCache();
       if (edge) {
@@ -308,7 +341,7 @@ export class CoinGeckoClient {
           if (cached && cached.ok) {
             const parsed = (await cached.json()) as PoolsResult;
             if (parsed && Array.isArray(parsed.pools) && typeof parsed.dataSource === "string") {
-              this.cache.set(key, { exp: Date.now() + this.ttlMs, data: parsed });
+              setBounded(this.cache, key, parsed, this.ttlMs);
               return parsed;
             }
           }
@@ -320,7 +353,7 @@ export class CoinGeckoClient {
 
   private async writeCache(key: string, data: PoolsResult): Promise<PoolsResult> {
     if (this.ttlMs <= 0) return data;
-    this.cache.set(key, { exp: Date.now() + this.ttlMs, data });
+    setBounded(this.cache, key, data, this.ttlMs);
     if (this.useEdgeCache) {
       const edge = getEdgeCache();
       if (edge) {
@@ -357,20 +390,23 @@ export class CoinGeckoClient {
     return ((json?.data ?? []) as any[]).map(parsePool).filter((p): p is Pool => p !== null);
   }
 
-  private async fetchAuxJson(path: string): Promise<{ payload: any; dataSource: DataSource } | null> {
+  private async fetchAuxJson(path: string): Promise<{ payload: any; dataSource: DataSource; fetchedAt?: string } | null> {
     const cacheKey = `aux:${path}`;
     if (this.ttlMs > 0) {
       const hit = this.auxCache.get(cacheKey);
-      if (hit && hit.exp > Date.now()) return hit.data;
+      if (hit) {
+        if (hit.exp > Date.now()) return hit.data;
+        this.auxCache.delete(cacheKey);
+      }
       if (this.useEdgeCache) {
         const edge = getEdgeCache();
         if (edge) {
           try {
             const cached = await edge.match(this.edgeKey(cacheKey));
             if (cached && cached.ok) {
-              const parsed = (await cached.json()) as { payload: any; dataSource: DataSource };
+              const parsed = (await cached.json()) as { payload: any; dataSource: DataSource; fetchedAt?: string };
               if (parsed && typeof parsed.dataSource === "string") {
-                this.auxCache.set(cacheKey, { exp: Date.now() + this.ttlMs, data: parsed });
+                setBounded(this.auxCache, cacheKey, parsed, this.ttlMs);
                 return parsed;
               }
             }
@@ -380,9 +416,9 @@ export class CoinGeckoClient {
     }
 
     const saveAux = async (payload: any, dataSource: DataSource) => {
-      const entry = { payload, dataSource };
+      const entry = { payload, dataSource, fetchedAt: new Date().toISOString() };
       if (this.ttlMs > 0) {
-        this.auxCache.set(cacheKey, { exp: Date.now() + this.ttlMs, data: entry });
+        setBounded(this.auxCache, cacheKey, entry, this.ttlMs);
         if (this.useEdgeCache) {
           const edge = getEdgeCache();
           if (edge) {
@@ -429,7 +465,7 @@ export class CoinGeckoClient {
     const endpoint = `/networks/solana/tokens/${encodeURIComponent(mint)}/info`;
     const res = await this.fetchAuxJson(endpoint);
     if (!res) return { data: null, dataSource: this.defaultSource, endpoint };
-    return { data: parseTokenIntel(mint, res.payload), dataSource: res.dataSource, endpoint };
+    return { data: parseTokenIntel(mint, res.payload), dataSource: res.dataSource, endpoint, fetchedAt: res.fetchedAt };
   }
 
   async poolOhlcvMeta(poolAddress: string, limit = 12): Promise<AuxResult<OhlcvCandle[]>> {
@@ -438,14 +474,14 @@ export class CoinGeckoClient {
     const res = await this.fetchAuxJson(endpoint);
     if (!res) return { data: null, dataSource: this.defaultSource, endpoint };
     const candles = parseOhlcvCandles(res.payload);
-    return { data: candles.length ? candles : null, dataSource: res.dataSource, endpoint };
+    return { data: candles.length ? candles : null, dataSource: res.dataSource, endpoint, fetchedAt: res.fetchedAt };
   }
 
   async poolTradesMeta(poolAddress: string): Promise<AuxResult<TradeForensics>> {
     const endpoint = `/networks/solana/pools/${encodeURIComponent(poolAddress)}/trades`;
     const res = await this.fetchAuxJson(endpoint);
     if (!res) return { data: null, dataSource: this.defaultSource, endpoint };
-    return { data: parseTradeForensics(res.payload), dataSource: res.dataSource, endpoint };
+    return { data: parseTradeForensics(res.payload), dataSource: res.dataSource, endpoint, fetchedAt: res.fetchedAt };
   }
 
   private async fetchPools(

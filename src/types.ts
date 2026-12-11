@@ -130,7 +130,7 @@ export interface RiskReport {
 }
 
 export interface ExitProbe {
-  sellUsd: number; route: boolean; outUsd: number | null; slippagePct: number | null; priceImpactPct: number | null; error: string | null;
+  sellUsd: number; route: boolean; outUsd: number | null; slippagePct: number | null; priceImpactPct: number | null; error: string | null; actualSellUsd?: number | null;
 }
 export interface ExitLiquidity {
   source: string;

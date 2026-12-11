@@ -466,6 +466,7 @@ svg text{font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
 const out=document.getElementById('out'),vis=document.getElementById('visual'),q=document.getElementById('q'),demo=document.getElementById('demo'),dev=document.getElementById('dev'),statusPill=document.getElementById('statusPill');
 const tabVis=document.getElementById('tabVis'),tabRaw=document.getElementById('tabRaw');
 let viewMode='vis',selectedMints=new Set();
+try{if(new URLSearchParams(location.search).get('demo')==='1')demo.checked=true}catch(e){}
 
 function esc(v){return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
 function fmtUsd(n){if(n==null||!Number.isFinite(Number(n)))return 'n/a';const x=Number(n);if(x>=1e6)return '$'+(x/1e6).toFixed(2)+'M';if(x>=1e3)return '$'+Math.round(x).toLocaleString('en-US');if(x>=1)return '$'+x.toFixed(2);if(x===0)return '$0';return '$'+x.toPrecision(3)}
@@ -474,8 +475,9 @@ function setView(m){viewMode=m;tabVis.className=m==='vis'?'active':'';tabRaw.cla
 tabVis.onclick=function(){setView('vis')};tabRaw.onclick=function(){setView('raw')};
 
 function copyText(txt,btn){
-  const done=function(){const old=btn.textContent;btn.textContent='Copied!';setTimeout(function(){btn.textContent=old},1300)};
-  if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(txt).then(done).catch(function(){})}else{done()}
+  const flash=function(msg){const old=btn.textContent;btn.textContent=msg;setTimeout(function(){btn.textContent=old},1300)};
+  if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(txt).then(function(){flash('Copied!')}).catch(function(){flash('Copy failed')});return}
+  try{const ta=document.createElement('textarea');ta.value=txt;ta.style.position='fixed';ta.style.opacity='0';document.body.appendChild(ta);ta.select();const ok=document.execCommand('copy');document.body.removeChild(ta);flash(ok?'Copied!':'Copy failed')}catch(e){flash('Copy failed')}
 }
 
 function mcpSnippet(){
@@ -620,20 +622,21 @@ function renderCitationsCard(cits){
 }
 
 function renderAnalyzeView(j){
+  const hasRisk=j.risk!=null||j.riskScore!=null;
   const risk=j.risk||{score:j.riskScore,anomalyScore:j.anomalyScore,level:j.level,flags:j.flags||[]};
   const pool=j.pool||{name:j.name,liquidityUsd:j.liquidityUsd,fdvUsd:j.fdvUsd,volume24hUsd:j.volume24hUsd,priceUsd:j.priceUsd};
   const x=j.exitLiquidity||(j.exitStatus?{status:j.exitStatus,worstSlippagePct:j.worstSlippagePct,maxSafeExitUsd:j.maxSafeExitUsd,paperVsRealRatio:j.paperVsRealRatio,probes:[]}:null);
   const lvl=risk.level||'UNKNOWN';
-  const sc=Number(risk.score||0),an=Number(risk.anomalyScore||0);
+  const sc=hasRisk&&risk.score!=null?Number(risk.score):null,an=hasRisk&&risk.anomalyScore!=null?Number(risk.anomalyScore):null;
   const safeExit=x&&x.maxSafeExitUsd!=null?fmtUsd(x.maxSafeExitUsd):'n/a';
   const ratio=x&&x.paperVsRealRatio!=null?Number(x.paperVsRealRatio):null;
   let h='';
   if(j.fallbackNotice)h+='<div class="card" style="border-color:#f5c542;color:#f5c542">'+esc(j.fallbackNotice)+'</div>';
-  h+='<div class="card"><h2><span>'+esc(pool.name||j.mint)+' <span style="color:#88a0b8;font-weight:400;font-size:12px">('+esc(j.mode||'free')+' tier)</span></span><span class="lvl lvl-'+esc(lvl)+'">'+esc(lvl)+' · '+sc+'/100</span></h2>';
+  h+='<div class="card"><h2><span>'+esc(pool.name||j.mint)+' <span style="color:#88a0b8;font-weight:400;font-size:12px">('+esc(j.mode||'free')+' tier)</span></span><span class="lvl lvl-'+esc(lvl)+'">'+esc(lvl)+' · '+(sc!=null?sc+'/100':'n/a')+'</span></h2>';
   h+='<div style="color:#b8d0e8;margin-bottom:8px">'+esc(j.verdict||'')+'</div>';
   h+='<div style="font-size:11.5px;color:#88a0b8">Mint: <code>'+esc(j.mint)+'</code> <button type="button" data-copy="'+esc(j.mint)+'" style="padding:2px 8px;font-size:11px;margin-left:6px">Copy Mint</button></div>';
-  h+='<div class="grid2" style="margin-top:10px;margin-bottom:4px"><div><div style="display:flex;justify-content:space-between;font-size:11.5px"><span>Structural Risk Score</span><b>'+sc+' / 100</b></div><div class="meter"><span style="width:'+Math.min(100,sc)+'%;background:'+lvlColor(lvl)+'"></span></div></div>';
-  h+='<div><div style="display:flex;justify-content:space-between;font-size:11.5px"><span>Wash-Trade / Bot Anomaly</span><b>'+an+' / 100</b></div><div class="meter"><span style="width:'+Math.min(100,an)+'%;background:'+(an>=40?'#ff4d6d':'#4ea8de')+'"></span></div></div></div>';
+  h+='<div class="grid2" style="margin-top:10px;margin-bottom:4px"><div><div style="display:flex;justify-content:space-between;font-size:11.5px"><span>Structural Risk Score</span><b>'+(sc!=null?sc+' / 100':'n/a')+'</b></div><div class="meter"><span style="width:'+(sc!=null?Math.min(100,sc):0)+'%;background:'+lvlColor(lvl)+'"></span></div></div>';
+  h+='<div><div style="display:flex;justify-content:space-between;font-size:11.5px"><span>Wash-Trade / Bot Anomaly</span><b>'+(an!=null?an+' / 100':'n/a')+'</b></div><div class="meter"><span style="width:'+(an!=null?Math.min(100,an):0)+'%;background:'+(an!=null&&an>=40?'#ff4d6d':'#4ea8de')+'"></span></div></div></div>';
   h+='<div class="kpis">';
   h+='<div class="kpi"><div class="k">Paper Liquidity</div><div class="v">'+esc(fmtUsd(pool.liquidityUsd))+'</div></div>';
   h+='<div class="kpi"><div class="k">Max Safe Exit (&lt;=15%)</div><div class="v" style="color:'+(x&&x.maxSafeExitUsd===0?'#ff4d6d':'#2ee59d')+'">'+esc(safeExit)+'</div></div>';
@@ -648,8 +651,9 @@ function renderAnalyzeView(j){
   h+=renderWhyBlock(j.whyItMoved,j.tokenIntel,j.tradeForensics);
 
   const flags=Array.isArray(risk.flags)&&risk.flags.length?risk.flags:(Array.isArray(j.topFlags)?j.topFlags.map(function(c){return{code:c,severity:'high',message:'Flagged in free summary',points:0}}):[]);
-  h+='<div class="card"><h3><span>Red Flags Evidence ('+flags.length+')</span><span class="badge attr">Data by CoinGecko API</span></h3>';
-  if(!flags.length){h+='<div class="badge badge-green">0 Structural Red Flags Detected</div>'}
+  h+='<div class="card"><h3><span>Red Flags Evidence ('+(hasRisk||flags.length?flags.length:'n/a')+')</span><span class="badge attr">Data by CoinGecko API</span></h3>';
+  if(!hasRisk&&!flags.length){h+='<div class="badge">Risk telemetry unavailable (no indexed Solana pool)</div>'}
+  else if(!flags.length){h+='<div class="badge badge-green">0 Structural Red Flags Detected</div>'}
   else{h+='<div class="flags">';flags.forEach(function(f){h+='<div class="flag"><span class="flag-sev sev-'+esc(f.severity||'medium')+'">'+esc(f.severity||'flag')+(f.points?' +'+f.points:'')+'</span><b>'+esc(f.code)+'</b><span style="color:#9db4cc">'+esc(f.message||'')+'</span></div>'});h+='</div>'}
   h+='</div>';
 
@@ -685,9 +689,10 @@ function renderWhyMovedOnlyView(j){
 function renderScanView(j){
   const rs=Array.isArray(j.results)?j.results:[];
   selectedMints=new Set();
+  const isProMega=j.mode==='megafilter'&&j.dataSource==='coingecko-pro'&&!j.fallbackNotice;
   let h='';
   if(j.fallbackNotice)h+='<div class="card" style="border-color:#f5c542;color:#f5c542">'+esc(j.fallbackNotice)+'</div>';
-  h+='<div class="card"><h2><span>Solana Long-Tail Pool Scan ('+rs.length+' pools)'+(j.dataSource?' <span class="badge">'+esc(j.dataSource)+'</span>':'')+(j.mode==='megafilter'?' <span class="badge attr">Pro /onchain/pools/megafilter</span>':(j.mode?' <span class="badge">mode: '+esc(j.mode)+'</span>':''))+'</span><div style="display:flex;gap:8px;align-items:center"><button id="pickTop3" type="button">Select Top 3</button><button id="compareSelectedBtn" class="btn-warn" type="button" disabled>Compare Selected (0/4)</button></div></h2>';
+  h+='<div class="card"><h2><span>Solana Long-Tail Pool Scan ('+rs.length+' pools)'+(j.dataSource?' <span class="badge">'+esc(j.dataSource)+'</span>':'')+(isProMega?' <span class="badge attr">Pro /onchain/pools/megafilter</span>':(j.mode?' <span class="badge">mode: '+esc(j.mode)+(j.fallbackNotice?' (fallback)':j.dataSource==='offline-fixture'?' (fixture)':'')+'</span>':''))+'</span><div style="display:flex;gap:8px;align-items:center"><button id="pickTop3" type="button">Select Top 3</button><button id="compareSelectedBtn" class="btn-warn" type="button" disabled>Compare Selected (0/4)</button></div></h2>';
   h+='<div style="color:#88a0b8;font-size:12px;margin-bottom:8px">Check 2 to 4 pools below and click <b>Compare Selected</b> to run side-by-side 3-tier Jupiter exit-liquidity comparison.</div>';
   h+='<div style="overflow-x:auto"><table><thead><tr><th>Pick</th><th>Pool</th><th>Risk Level</th><th>Anomaly</th><th>Paper Liq</th><th>24h Vol</th><th>24h &Delta;</th><th>Opportunity</th><th>Action</th></tr></thead><tbody>';
   rs.forEach(function(r){
@@ -702,7 +707,7 @@ function renderScanView(j){
     h+='<td>'+esc(fmtUsd(r.volume24hUsd))+'</td>';
     h+='<td style="color:'+chgCol+';font-weight:700">'+esc(chgStr)+'</td>';
     h+='<td><b>'+r.opportunity+'</b>/100</td>';
-    h+='<td style="display:flex;gap:5px;flex-wrap:wrap"><button type="button" class="row-analyze" data-mint="'+esc(r.mint)+'">Analyze</button><button type="button" class="row-gate btn-warn" data-mint="'+esc(r.mint)+'">Swap Gate</button></td></tr>';
+    h+='<td><div style="display:flex;gap:5px;flex-wrap:wrap"><button type="button" class="row-analyze" data-mint="'+esc(r.mint)+'">Analyze</button><button type="button" class="row-gate btn-warn" data-mint="'+esc(r.mint)+'">Swap Gate</button></div></td></tr>';
   });
   h+='</tbody></table></div></div>'+renderCitationsCard(j.citations)+renderMcpCard();
   vis.innerHTML=h;bindCopyButtons(vis);
@@ -855,12 +860,16 @@ async function runBlinkPreview(kind){
     const txBtn=document.getElementById('btnBuildUnsignedTx'),txBox=document.getElementById('blinkTxOut'),acctIn=document.getElementById('blinkAcct');
     if(txBtn)txBtn.onclick=async function(){
       txBox.textContent='Serializing unsigned Solana Legacy Memo v2 transaction...';
-      const pr=await fetch(actPath,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({account:acctIn.value.trim()})});
-      const pj=await pr.json();
-      out.textContent+='\\n\\nPOST '+actPath+' -> HTTP '+pr.status+'\\n'+JSON.stringify(pj,null,2);
-      if(pr.status!==200){txBox.innerHTML='<span style="color:#ff4d6d">HTTP '+pr.status+': '+esc(pj.message||JSON.stringify(pj))+'</span>';return}
-      const rawLen=pj.transaction?atob(pj.transaction).length:0;
-      txBox.innerHTML='<div style="color:#2ee59d;font-weight:700;margin-bottom:4px">HTTP 200 · Unsigned Legacy Tx Serialized ('+rawLen+' bytes · 0 private keys · 1 empty 64B sig slot)</div><div style="margin-bottom:4px;color:#dce7f3">'+esc(pj.message||'')+'</div><div class="codebox">'+esc(pj.transaction||'')+'</div>';
+      try{
+        const pr=await fetch(actPath,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({account:acctIn.value.trim()})});
+        const pj=await pr.json();
+        out.textContent+='\\n\\nPOST '+actPath+' -> HTTP '+pr.status+'\\n'+JSON.stringify(pj,null,2);
+        if(pr.status!==200){txBox.innerHTML='<span style="color:#ff4d6d">HTTP '+pr.status+': '+esc(pj.message||JSON.stringify(pj))+'</span>';return}
+        const rawLen=pj.transaction?atob(pj.transaction).length:0;
+        txBox.innerHTML='<div style="color:#2ee59d;font-weight:700;margin-bottom:4px">HTTP 200 · Unsigned Legacy Tx Serialized ('+rawLen+' bytes · 0 private keys · 1 empty 64B sig slot)</div><div style="margin-bottom:4px;color:#dce7f3">'+esc(pj.message||'')+'</div><div class="codebox">'+esc(pj.transaction||'')+'</div>';
+      }catch(err){
+        txBox.innerHTML='<span style="color:#ff4d6d">Tx build error: '+esc(err&&err.message?err.message:String(err))+'</span>';
+      }
     };
   }catch(e){
     statusPill.textContent='Blink preview error';
@@ -1632,11 +1641,18 @@ export async function handleWeb(req: Request, o: ServerOpts): Promise<Response> 
       } catch {
         return json(400, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
       }
-      if (typeof m.method !== "string" || !m.method) {
-        return json(400, { jsonrpc: "2.0", id: m.id ?? null, error: { code: -32600, message: "Invalid Request" } });
+      if (m.jsonrpc !== "2.0" || typeof m.method !== "string" || !m.method) {
+        const errId = m.id === null || typeof m.id === "string" || typeof m.id === "number" ? m.id : null;
+        return json(400, { jsonrpc: "2.0", id: errId, error: { code: -32600, message: "Invalid Request" } });
       }
-      if (m.method === "notifications/initialized" || (m.id === undefined && m.method.startsWith("notifications/")) || m.id === undefined) {
+      if (m.id !== undefined && m.id !== null && typeof m.id !== "string" && typeof m.id !== "number") {
+        return json(400, { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request" } });
+      }
+      if (m.id === undefined) {
         return new Response(null, { status: 202, headers: CORS });
+      }
+      if (m.method.startsWith("notifications/")) {
+        return json(400, { jsonrpc: "2.0", id: m.id, error: { code: -32600, message: "Notifications must not include id" } });
       }
       const reply = (result: unknown) => json(200, { jsonrpc: "2.0", id: m.id, result });
       const rpcErr = (code: number, message: string) => json(200, { jsonrpc: "2.0", id: m.id, error: { code, message } });

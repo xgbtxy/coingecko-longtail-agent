@@ -1,4 +1,5 @@
 import type { Pool } from "./types.js";
+import { isValidSolanaPubkey } from "./solana-tx.js";
 
 export type DexFetchFn = typeof fetch;
 export const DEXSCREENER_BASE = "https://api.dexscreener.com";
@@ -200,8 +201,9 @@ export class DexScreenerClient {
     }
     let addrs = [...new Set(
       items
-        .filter((x) => x?.chainId === "solana" && typeof x?.tokenAddress === "string" && x.tokenAddress.trim())
-        .map((x) => String(x.tokenAddress).trim()),
+        .filter((x) => x?.chainId === "solana" && typeof x?.tokenAddress === "string")
+        .map((x) => String(x.tokenAddress).trim())
+        .filter(isValidSolanaPubkey),
     )].slice(0, 30);
     if (!addrs.length) {
       try {
@@ -209,8 +211,9 @@ export class DexScreenerClient {
         if (Array.isArray(j2)) {
           addrs = [...new Set(
             j2
-              .filter((x) => x?.chainId === "solana" && typeof x?.tokenAddress === "string" && x.tokenAddress.trim())
-              .map((x) => String(x.tokenAddress).trim()),
+              .filter((x) => x?.chainId === "solana" && typeof x?.tokenAddress === "string")
+              .map((x) => String(x.tokenAddress).trim())
+              .filter(isValidSolanaPubkey),
           )].slice(0, 30);
         }
       } catch (e2) {
@@ -222,7 +225,8 @@ export class DexScreenerClient {
       if (primaryErr) throw primaryErr;
       return [];
     }
-    const batchJson = await this.getJson(`/tokens/v1/solana/${addrs.join(",")}`);
+    const encodedAddrs = addrs.map((a) => encodeURIComponent(a)).join(",");
+    const batchJson = await this.getJson("/tokens/v1/solana/" + encodedAddrs);
     const parsed = this.extractPairs(batchJson)
       .map(parseDexScreenerPair)
       .filter((p): p is Pool => p !== null && p.priceUsd > 0);

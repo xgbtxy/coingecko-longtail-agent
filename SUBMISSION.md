@@ -18,7 +18,7 @@
 | **GitHub Repository URL** | `https://github.com/xgbtxy/coingecko-longtail-agent` |
 | **Demo Video URL** | `https://github.com/xgbtxy/coingecko-longtail-agent/releases/download/v0.5.0/coingecko-longtail-demo-v0.5.0.mp4` |
 | **x402scan Verified Listing** | `https://www.x402scan.com/server/c5162bc1-30f4-453e-b328-d7b69f2c8319` *(0 errors / 0 warnings)* |
-| **Official MCP Registry** | `io.github.xgbtxy/coingecko-longtail-agent` (`v0.5.0`) |
+| **Official MCP Registry** | `io.github.xgbtxy/coingecko-longtail-agent` (`v0.5.1`) |
 | **Contact** | `xgbtxy@users.noreply.github.com` (`https://github.com/xgbtxy`) |
 | **Solana Public Wallet Address (`payTo`)** | `BZzBzvG71psSKW9GHovEQvdhoF6hRNVJe6yWEyjYP1k3` *(public recipient address only; zero private keys)* |
 
@@ -36,7 +36,7 @@
 ## Quick Verification
 ```bash
 npm install
-npm test && npm run typecheck          # 76 deterministic unit + HTTP + MCP + x402 + Actions/Blinks + forensics tests
+npm test && npm run typecheck          # 77 deterministic unit + HTTP + MCP + x402 + Actions/Blinks + forensics tests
 npm run test:live                      # live smoke test against CoinGecko Onchain + Solana Mainnet RPC + Jupiter + Cloudflare Worker
 npm run demo                           # offline CRITICAL dossier (GT intel + OHLCV + 3-tier exit + citations + Memo v2)
 npx tsx src/cli.ts why-moved WashTradeFixtureMint11111111111111111111 --offline
